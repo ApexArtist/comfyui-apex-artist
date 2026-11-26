@@ -1,0 +1,61 @@
+"""Timeline export without FFmpeg on PATH uses ComfyUI's own PyAV encoder."""
+import importlib,sys,tempfile,types,unittest
+from fractions import Fraction
+from pathlib import Path
+from unittest import mock
+import av,numpy as np,torch
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT.parents[1]))
+package=types.ModuleType('apex_native_export_tests');package.__path__=[str(ROOT)];sys.modules[package.__name__]=package
+timeline=importlib.import_module('apex_native_export_tests.apex_timeline')
+
+def write_clip(path,rgb,seconds=1,fps=24,timescale=None):
+    with av.open(str(path),'w') as output:
+        stream=output.add_stream('h264',rate=fps);stream.width=stream.height=64;stream.pix_fmt='yuv420p'
+        stream.codec_context.time_base=Fraction(1,fps)
+        if timescale:stream.time_base=Fraction(1,timescale)
+        frame=av.VideoFrame.from_ndarray(np.full((64,64,3),rgb,dtype=np.uint8),format='rgb24').reformat(format='yuv420p')
+        for index in range(round(seconds*fps)):
+            frame.pts,frame.time_base=index,Fraction(1,fps);output.mux(stream.encode(frame))
+        output.mux(stream.encode(None))
+
+class NativeTimelineExport(unittest.TestCase):
+    def setUp(self):
+        patcher=mock.patch.object(timeline,'_ffmpeg_executable',return_value=None);patcher.start();self.addCleanup(patcher.stop)
+
+    def test_trimmed_cuts_and_song_audio_without_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);store=timeline.TimelineStore(root/'timelines')
+            project={'project_id':'test','fps':24};store.project_dir('test').mkdir(parents=True)
+            videos=[]
+            for index,rgb in enumerate(((255,0,0),(0,0,255))):
+                source=root/f'{index}.mp4';write_clip(source,rgb,timescale=12288 if index else None)
+                videos.append(timeline.InputImpl.VideoFromFile(str(source)).as_trimmed(.25,.5))
+            audio={'waveform':torch.zeros((1,2,48000)),'sample_rate':48000}
+            for sound in (audio,None):
+                result=timeline.assemble_timeline(videos,sound,project,store)
+                self.assertIn('assembled-native-',Path(result.get_stream_source()).name)
+                with av.open(result.get_stream_source()) as movie:
+                    frames=list(movie.decode(video=0))
+                    self.assertEqual(bool(movie.streams.audio),sound is not None)
+                    if sound is not None:
+                        self.assertAlmostEqual(float(movie.streams.audio[0].duration*movie.streams.audio[0].time_base),1,places=1)
+                self.assertEqual(len(frames),24)
+                self.assertTrue(all(abs(float(f.pts*f.time_base)-i/24)<1e-3 for i,f in enumerate(frames)))
+                self.assertGreater(frames[0].to_ndarray(format='rgb24')[...,0].mean(),200)
+                self.assertGreater(frames[12].to_ndarray(format='rgb24')[...,2].mean(),200)
+
+    def test_black_gap_clip_without_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'black.mp4';timeline.write_black_clip(path,64,48,24,.5)
+            with av.open(str(path)) as movie:
+                stream=movie.streams.video[0]
+                self.assertAlmostEqual(float(stream.duration*stream.time_base),.5,places=3)
+                frames=list(movie.decode(video=0))
+            self.assertEqual(len(frames),12);self.assertLess(frames[0].to_ndarray(format='rgb24').mean(),20)
+
+    def test_ffmpeg_only_features_say_what_needs_it(self):
+        with self.assertRaisesRegex(ValueError,'needs FFmpeg for fade transitions.*Install FFmpeg on PATH'):
+            timeline._ffmpeg(['-version'],'fade transitions')
+
+if __name__=='__main__':unittest.main()

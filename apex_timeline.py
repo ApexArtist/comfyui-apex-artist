@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import copy
+import inspect
 import json
 import math
 import os
@@ -13,11 +14,13 @@ import subprocess
 import threading
 import uuid
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import av
 import folder_paths
+import numpy as np
 import torch
 from comfy.audio import resample
 from comfy_api.latest import InputImpl, Types, io
@@ -59,10 +62,15 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _ffmpeg(arguments: list) -> None:
-    executable = shutil.which("ffmpeg")
+def _ffmpeg_executable() -> str | None:
+    return shutil.which("ffmpeg")
+
+
+def _ffmpeg(arguments: list, purpose: str = "this timeline edit") -> None:
+    executable = _ffmpeg_executable()
     if not executable:
-        raise ValueError("Install FFmpeg on PATH to import videos or render timeline gaps.")
+        raise ValueError(f"Apex Timeline needs FFmpeg for {purpose}. Install FFmpeg on PATH and restart ComfyUI. "
+                         "Plain cuts, black gaps and the song audio export without FFmpeg.")
     result = subprocess.run([executable, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *arguments],
                             capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     if result.returncode:
@@ -595,7 +603,9 @@ class TimelineStore:
             try:
                 _ffmpeg(["-i", str(source), "-map", "0:v:0", "-map", "0:a?", "-vf",
                     f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1",
-                    "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", str(temporary)])
+                    "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", str(temporary)],
+                    f"clips with a different size or frame rate ({asset['width']}x{asset['height']} at {asset['frame_rate']:g} fps; "
+                    f"the timeline is {width}x{height} at {fps:g} fps)")
                 os.replace(temporary, destination)
             finally:
                 temporary.unlink(missing_ok=True)
@@ -1047,8 +1057,62 @@ def composite_spans(project: dict, base_index: int) -> list:
     return spans
 
 
+def _native_save_kwargs(video) -> dict:
+    kwargs = {"format": Types.VideoContainer.MP4, "codec": Types.VideoCodec.H264}
+    if "crf" in inspect.signature(video.save_to).parameters:
+        kwargs["crf"] = 18
+    return kwargs
+
+
+def assemble_timeline_native(videos, complete_audio, project, store):
+    """Join cuts with ComfyUI's own Concatenate Video encoder (PyAV) when FFmpeg is not on PATH."""
+    directory = store.project_dir(project["project_id"]) / "render_cache"
+    directory.mkdir(exist_ok=True)
+    digest = hashlib.sha256(b"native-1")
+    for video in videos:
+        source = Path(video.get_stream_source())
+        stat = source.stat()
+        digest.update(f"{source}:{stat.st_size}:{stat.st_mtime_ns}:{video.get_active_trim_window()}\n".encode())
+    if complete_audio is not None:
+        digest.update(str(int(complete_audio["sample_rate"])).encode())
+        digest.update(complete_audio["waveform"].detach().float().cpu().contiguous().numpy().tobytes())
+    destination = directory / ("assembled-native-" + digest.hexdigest() + ".mp4")
+    if not destination.exists():
+        temporary = directory / (uuid.uuid4().hex + ".mp4")
+        try:
+            combined = InputImpl.VideoFromList(videos, complete_audio)
+            combined.save_to(str(temporary), **_native_save_kwargs(combined))
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return InputImpl.VideoFromFile(str(destination))
+
+
+def write_black_clip(path, width, height, fps, duration):
+    """Black filler clip encoded with PyAV, the same H.264 encoder ComfyUI's Save Video uses."""
+    count = max(1, round(duration * fps))
+    temporary = path.with_name(uuid.uuid4().hex + ".mp4")
+    try:
+        rate = Fraction(round(fps * 1000), 1000)
+        with av.open(str(temporary), "w") as output:
+            stream = output.add_stream("h264", rate=rate)
+            stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+            stream.codec_context.time_base = 1 / rate
+            stream.options = {"crf": "18"}
+            black = av.VideoFrame.from_ndarray(np.zeros((height, width, 3), dtype=np.uint8), format="rgb24").reformat(format="yuv420p")
+            for index in range(count):
+                black.pts, black.time_base = index, 1 / rate
+                output.mux(stream.encode(black))
+            output.mux(stream.encode(None))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def assemble_timeline(videos, complete_audio, project, store):
     """Stream frame-aligned cuts to disk; native list remuxing can retain trim timestamp gaps."""
+    if not _ffmpeg_executable():
+        return assemble_timeline_native(videos, complete_audio, project, store)
     directory = store.project_dir(project["project_id"]) / "render_cache"
     directory.mkdir(exist_ok=True)
     fps = float(project.get("fps", 24))
@@ -1112,7 +1176,8 @@ def timeline_video(project, store, track_index=0, composite=True, complete_audio
                 video = InputImpl.VideoFromFile(str(store.render_asset_path(project, clip["asset_id"], reference)))
                 videos.append(video.as_trimmed(clip.get("source_in", 0) + start - clip["start"], duration, strict_duration=False))
             else:
-                path = render_fade_span(project, store, layers, start, duration, reference, _ffmpeg)
+                path = render_fade_span(project, store, layers, start, duration, reference,
+                                        lambda arguments: _ffmpeg(arguments, "fade transitions"))
                 videos.append(InputImpl.VideoFromFile(str(path)))
         return assemble_timeline(videos, complete_audio, project, store)
     if composite:
@@ -1124,7 +1189,9 @@ def timeline_video(project, store, track_index=0, composite=True, complete_audio
                 directory = store.project_dir(project["project_id"]) / "render_cache"
                 directory.mkdir(exist_ok=True)
                 path = directory / f"black-{reference['width']}-{reference['height']}-{reference['frame_rate']}-{duration:.8f}.mp4"
-                if not path.exists():
+                if not path.exists() and not _ffmpeg_executable():
+                    write_black_clip(path, reference['width'], reference['height'], reference['frame_rate'], duration)
+                elif not path.exists():
                     _ffmpeg(["-f", "lavfi", "-i", f"color=c=black:s={reference['width']}x{reference['height']}:r={reference['frame_rate']}",
                              "-t", str(duration), "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)])
                 videos.append(InputImpl.VideoFromFile(str(path)))

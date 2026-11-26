@@ -27,7 +27,7 @@ Image processing, prompt presets, audio selection and a video timeline editor in
 
 ## Installation
 
-Requires **Python 3.10+**, **ComfyUI 0.42.1+**, and the dependencies in `requirements.txt`. Timeline rendering also needs FFmpeg available on PATH. PyTorch, PyAV, Pillow and the native audio/video APIs come from ComfyUI.
+Requires **Python 3.10+**, **ComfyUI 0.42.1+**, and the dependencies in `requirements.txt`. Timeline export of plain cuts, black gaps and song audio works with ComfyUI's own PyAV encoder; FFmpeg on PATH is used when present and is required only for fade transitions and for clips whose size or frame rate differs from the timeline. PyTorch, PyAV, Pillow and the native audio/video APIs come from ComfyUI.
 
 ### Memory cleanup (development)
 

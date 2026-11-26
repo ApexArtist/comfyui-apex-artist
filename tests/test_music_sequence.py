@@ -35,6 +35,12 @@ class SequenceTests(unittest.TestCase):
         for field,value in [('start_frame',1),('frames',0),('frames',361),('role','unknown')]:
             p=self.make();p['shots'][0][field]=value
             with self.assertRaises(ValueError):read(json.dumps(p))
+    def test_layered_plan_error_names_setting_and_fix(self):
+        p=plan(240,20,3,8,17,3,14,17,True,3,5,24)
+        with self.assertRaisesRegex(ValueError,r"layout='layered'.*set 'layout' to 'sequential_shuffle'"):read(json.dumps(p))
+    def test_non_plan_input_is_named(self):
+        for text in ['not json','[]','{}']:
+            with self.subTest(text=text),self.assertRaisesRegex(ValueError,"not an Apex Music Video Plan output"):read(text)
     def test_layered_behavior_is_preserved(self):
         p=plan(240,20,3,8,17,3,14,17,True,3,5,24)
         self.assertEqual([p[k] for k in ['singer_passes','b_roll_passes','c_roll_passes','total_passes']],[12,12,12,36])

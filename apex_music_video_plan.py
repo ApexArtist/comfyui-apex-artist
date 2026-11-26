@@ -153,7 +153,8 @@ class ApexMusicVideoPlan(io.ComfyNode):
                     io.Int.Input("b_image_count",default=0,min=0,max=100),
                     io.Int.Input("c_image_count",default=0,min=0,max=100),
                     io.Int.Input("fps",default=24,min=1,max=120),
-                    io.Combo.Input("layout",options=["layered","sequential_shuffle"],default="layered",optional=True),
+                    io.Combo.Input("layout",options=["layered","sequential_shuffle"],default="layered",optional=True,
+                                   tooltip="Use sequential_shuffle when this plan feeds Apex Music Video Shot (the sequential music-video workflows). Layered keeps independent B/C lanes with offsets and gaps."),
                     io.Int.Input("sequence_seed",default=0,min=0,max=2**53-1,optional=True),
                     io.Combo.Input("opening_shot",options=["singer","b_roll","c_roll","cutaway"],default="singer",optional=True,tooltip="Sequential mode only. Cutaway chooses an enabled B/C role using the sequence seed. Falls back to singer if neither is enabled. This does not detect vocal onset."),
                     io.Boolean.Input("merge_short_tail", default=False, optional=True,
@@ -177,9 +178,16 @@ class ApexMusicVideoPlan(io.ComfyNode):
 @lru_cache(maxsize=4)
 def _sequence_shots(plan_text):
     """Validate once per plan; keep only a bounded, immutable CPU schedule cache."""
-    p = json.loads(plan_text)
-    if not isinstance(p,dict) or p.get("layout") != "sequential_shuffle":
-        raise ValueError("Apex Music Video Shot requires a sequential timing plan.")
+    try:
+        p = json.loads(plan_text)
+    except (TypeError, ValueError):
+        p = None
+    if not isinstance(p,dict) or "total_passes" not in p:
+        raise ValueError("Apex Music Video Shot: the plan input is not an Apex Music Video Plan output. Connect the Plan node's 'plan' output.")
+    layout = p.get("layout", "layered")  # layered plans predate the layout field
+    if layout != "sequential_shuffle":
+        raise ValueError(f"Apex Music Video Shot needs a sequential plan, but the connected Apex Music Video Plan has layout='{layout}'. "
+                         "On the Apex Music Video Plan node, set 'layout' to 'sequential_shuffle'.")
     fps, total, shots = p.get("fps"), p.get("total_frames"), p.get("shots")
     if not isinstance(fps, (int,float)) or not math.isfinite(fps) or not 1 <= fps <= 120:
         raise ValueError("Apex Music Video Shot: invalid frame rate.")
