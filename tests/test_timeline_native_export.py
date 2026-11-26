@@ -9,15 +9,22 @@ sys.path.insert(0,str(ROOT.parents[1]))
 package=types.ModuleType('apex_native_export_tests');package.__path__=[str(ROOT)];sys.modules[package.__name__]=package
 timeline=importlib.import_module('apex_native_export_tests.apex_timeline')
 
-def write_clip(path,rgb,seconds=1,fps=24,timescale=None):
+def write_clip(path,rgb,seconds=1,fps=24,timescale=None,with_audio=False):
     with av.open(str(path),'w') as output:
         stream=output.add_stream('h264',rate=fps);stream.width=stream.height=64;stream.pix_fmt='yuv420p'
         stream.codec_context.time_base=Fraction(1,fps)
         if timescale:stream.time_base=Fraction(1,timescale)
+        sound=output.add_stream('aac',rate=48000,layout='stereo') if with_audio else None
         frame=av.VideoFrame.from_ndarray(np.full((64,64,3),rgb,dtype=np.uint8),format='rgb24').reformat(format='yuv420p')
         for index in range(round(seconds*fps)):
             frame.pts,frame.time_base=index,Fraction(1,fps);output.mux(stream.encode(frame))
         output.mux(stream.encode(None))
+        if sound:
+            tone=av.AudioFrame.from_ndarray(np.full((2,round(48000*seconds)),.1,dtype=np.float32),format='fltp',layout='stereo')
+            tone.sample_rate,tone.pts=48000,0
+            for packet in av.AudioResampler(format='fltp',layout='stereo',rate=48000,frame_size=1024).resample(tone):
+                output.mux(sound.encode(packet))
+            output.mux(sound.encode(None))
 
 class NativeTimelineExport(unittest.TestCase):
     def setUp(self):
@@ -29,7 +36,8 @@ class NativeTimelineExport(unittest.TestCase):
             project={'project_id':'test','fps':24};store.project_dir('test').mkdir(parents=True)
             videos=[]
             for index,rgb in enumerate(((255,0,0),(0,0,255))):
-                source=root/f'{index}.mp4';write_clip(source,rgb,timescale=12288 if index else None)
+                source=root/f'{index}.mp4';write_clip(source,rgb,timescale=12288 if index else None,with_audio=True)
+                with av.open(str(source)) as movie:self.assertTrue(movie.streams.audio)
                 videos.append(timeline.InputImpl.VideoFromFile(str(source)).as_trimmed(.25,.5))
             audio={'waveform':torch.zeros((1,2,48000)),'sample_rate':48000}
             for sound in (audio,None):

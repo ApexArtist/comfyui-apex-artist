@@ -1079,13 +1079,30 @@ def assemble_timeline_native(videos, complete_audio, project, store):
     destination = directory / ("assembled-native-" + digest.hexdigest() + ".mp4")
     if not destination.exists():
         temporary = directory / (uuid.uuid4().hex + ".mp4")
+        silent = directory / (uuid.uuid4().hex + ".mp4")
         try:
             combined = InputImpl.VideoFromList(videos, complete_audio)
             combined.save_to(str(temporary), **_native_save_kwargs(combined))
+            if complete_audio is None:
+                # Timeline audio comes only from audio tracks; drop the clips' own sound like the FFmpeg path (-an).
+                _copy_video_stream(temporary, silent)
+                os.replace(silent, temporary)
             os.replace(temporary, destination)
         finally:
             temporary.unlink(missing_ok=True)
+            silent.unlink(missing_ok=True)
     return InputImpl.VideoFromFile(str(destination))
+
+
+def _copy_video_stream(source, destination):
+    with av.open(str(source)) as movie, av.open(str(destination), "w", options={"movflags": "+faststart"}) as output:
+        stream = movie.streams.video[0]
+        target = output.add_stream_from_template(stream)
+        for packet in movie.demux(stream):
+            if packet.dts is None:
+                continue
+            packet.stream = target
+            output.mux(packet)
 
 
 def write_black_clip(path, width, height, fps, duration):
