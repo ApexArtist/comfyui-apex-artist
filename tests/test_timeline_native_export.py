@@ -53,6 +53,22 @@ class NativeTimelineExport(unittest.TestCase):
                 self.assertGreater(frames[0].to_ndarray(format='rgb24')[...,0].mean(),200)
                 self.assertGreater(frames[12].to_ndarray(format='rgb24')[...,2].mean(),200)
 
+    def test_project_named_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "assembled.mp4"
+            output = root / "output"
+            source.write_bytes(b"first edit")
+            first = timeline.save_project_video(source, "My Project", output)
+            self.assertEqual(first, output / "My Project.mp4")
+            self.assertEqual(timeline.save_project_video(source, "My Project", output), first)
+            source.write_bytes(b"second edit")
+            second = timeline.save_project_video(source, "My Project", output)
+            self.assertEqual(second, output / "My Project (2).mp4")
+            self.assertEqual(first.read_bytes(), b"first edit")
+            self.assertEqual(second.read_bytes(), b"second edit")
+            self.assertEqual(timeline.save_project_video(source, "../CON", output).parent, output)
+
     def test_black_gap_clip_without_ffmpeg(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'black.mp4';timeline.write_black_clip(path,64,48,24,.5)

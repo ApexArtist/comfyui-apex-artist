@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import copy
 import inspect
@@ -1231,6 +1232,36 @@ def timeline_video(project, store, track_index=0, composite=True, complete_audio
     return assemble_timeline(videos, complete_audio, project, store)
 
 
+def save_project_video(source: Path, project_name: str, output: Path) -> Path:
+    """Publish a completed timeline under its display name, preserving earlier edits."""
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", project_name).strip()
+    stem = stem.encode("utf-8")[:200].decode("utf-8", "ignore").rstrip(". ") or "Apex Timeline"
+    if re.fullmatch(r"(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])(?:\..*)?", stem, re.I):
+        stem = "_" + stem
+    output.mkdir(parents=True, exist_ok=True)
+    index = 1
+    while True:
+        name = stem if index == 1 else f"{stem} ({index})"
+        destination = output / f"{name}.mp4"
+        try:
+            destination.touch(exist_ok=False)
+            break
+        except FileExistsError:
+            if destination.is_file() and filecmp.cmp(source, destination, shallow=False):
+                return destination
+            index += 1
+    temporary = output / f".{uuid.uuid4().hex}.tmp"
+    try:
+        shutil.copyfile(source, temporary)
+        os.replace(temporary, destination)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        temporary.unlink(missing_ok=True)
+    return destination
+
+
 def timeline_media(project, store, connected):
     if not connected.intersection({0, 1, 2, 3}):
         return None, None, None, 0.0
@@ -1245,6 +1276,8 @@ def timeline_media(project, store, connected):
     if connected.intersection({0, 1}):
         if not video_clips: raise ValueError("Add a video clip to use VIDEO or IMAGE. Audio-only edits can use AUDIO.")
         video = timeline_video(project, store, complete_audio=mixed)
+        path = save_project_video(Path(video.get_stream_source()), project["name"], Path(folder_paths.get_output_directory()))
+        video = InputImpl.VideoFromFile(str(path))
         if 1 in connected:
             components = video.get_components()
             images = components.images

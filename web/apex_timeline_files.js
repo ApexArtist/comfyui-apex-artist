@@ -14,7 +14,7 @@ export function droppedSourcePaths(transfer) {
     const paths = [...transfer.files].map(file => file.path).filter(Boolean);
     if (paths.length === transfer.files.length && paths.length) return paths;
     const text = transfer.getData("text/uri-list") || transfer.getData("text/plain");
-    return text.split(/\r?\n/).filter(line => line.startsWith("file:") || /^[a-z]:[\\/]/i.test(line) || line.startsWith("\\\\")).map(line => {
+    return text.split(/\r?\n/).map(cleanPath).filter(line => line.startsWith("/") || line.startsWith("file:") || /^[a-z]:[\\/]/i.test(line) || line.startsWith("\\\\")).map(line => {
         if (!line.startsWith("file:")) return line;
         const url = new URL(line);
         return (url.hostname ? `//${url.hostname}` : "") + decodeURIComponent(url.pathname).replace(/^\/([a-z]:)/i, "$1");

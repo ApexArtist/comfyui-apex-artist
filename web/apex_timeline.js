@@ -101,6 +101,9 @@ function makeEditor(node) {
         el("div", { className: "apex-timeline-tools" }, [transport, toolbar,
             el("div", { className: "apex-timeline-scrub" }, [el("span", { textContent: "Playhead" }), scrub, clock]), mediaBin]),
         tracksHost, mixPlayer, error);
+    const dropPaths = el("textarea", {hidden:true, rows:2, placeholder:"Paste original file paths here"});
+    dropPaths.setAttribute("aria-label", "Original paths for dropped clips");
+    editor.append(dropPaths);
     let destroyed = false, visible = false, redrawFrame = null;
     let videoClips = [], hasVideoFades = false, playheadLines = [], waveformCleanups = [];
     let project = null, selectedId = null, scale = 18, playhead = 0, busy = false, dragging = false;
@@ -351,9 +354,29 @@ function makeEditor(node) {
         lane.ondrop = event => {
             event.preventDefault(); event.stopPropagation(); lane.classList.remove("drop-target");
             const start = Math.max(0, timeAt(lane, event.clientX));
+            dropPaths.hidden = true;
             const paths = droppedSourcePaths(event.dataTransfer);
             if (paths.length) importPaths(paths, track, start, kind);
-            else if (event.dataTransfer.files.length) chooseSources(track, start, [...event.dataTransfer.files].map(file=>file.name), kind);
+            else if (event.dataTransfer.files.length) {
+                const files = Array.from(event.dataTransfer.files);
+                const projectId = project?.project_id;
+                error.textContent = "The browser hid the source path. Use Copy as path on the dropped file(s) and paste below.";
+                dropPaths.hidden = false;
+                dropPaths.value = "";
+                dropPaths.focus();
+                dropPaths.onpaste = paste => {
+                    paste.preventDefault();
+                    if (busy || !project || project.project_id !== projectId) return;
+                    const sources = droppedSourcePaths(paste.clipboardData);
+                    if (sources.length !== files.length || sources.some((path, i) =>
+                        path.split(/[\\/]/).pop() !== files[i].name)) {
+                        error.textContent = "Paste the original paths in drop order: " + files.map(file => file.name).join(", ");
+                        return;
+                    }
+                    dropPaths.hidden = true;
+                    importPaths(sources, track, start, kind);
+                };
+            }
             else {
                 const assetId = event.dataTransfer.getData("application/x-apex-asset");
                 if (assetId) mutate(() => post("asset/place", { asset_id: assetId, track_index: track, start, kind }));

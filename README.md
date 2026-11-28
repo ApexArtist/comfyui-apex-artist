@@ -128,7 +128,9 @@ Projects and captured assets persist under:
 <ComfyUI output>/Apex/timelines/<project>/
 ```
 
-Legacy projects under `user/apex_artist/timelines` are copied on first open; originals remain. **Link clips** and external drag/drop reference original absolute paths without copying. If the browser hides a dropped path, use the local source picker. Audio files can be linked directly to audio lanes.
+Completed timeline videos are saved directly in the ComfyUI output folder as `<project name>.mp4`. Different edits sharing a name receive a numbered suffix.
+
+Legacy projects under `user/apex_artist/timelines` are copied on first open; originals remain. **Link clips** and external drag/drop reference original absolute paths without copying. If the browser hides a dropped path, paste the original path inline to finish placement on the chosen lane. Audio files can be linked directly to audio lanes.
 
 Missing sources remain red with their edits intact. Right-click to locate one or search a folder, optionally including subfolders. Ambiguous matches stay unresolved. Missing media blocks export until repaired.
 
