@@ -13,6 +13,8 @@ import { snapDragDelta, snapPlacement, snapTrim, addFadeHandles, createFadePrevi
 
 import { saveTimelineProject, openTimelineProject } from "./apex_timeline_projects.js";
 
+import { syncLinkedWidget } from "./apex_timeline_link.js";
+
 const nodes = new Set();
 
 function el(tag, props = {}, children = []) {
@@ -582,6 +584,8 @@ function makeEditor(node) {
     }
     async function refresh(replacement = null) {
         try {
+            // The stored widget can be stale when project_name is linked; prefer the linked string on load/reload.
+            if (!replacement && !openedProjectId) syncLinkedWidget(node.graph ?? app.graph, node, "project_name");
             const requestedId = openedProjectId;
             const requestedName = String(widgetValue(node, "project_name", "Apex Timeline"));
             const loaded = replacement || await loadProject(node,requestedId);
@@ -745,6 +749,8 @@ function makeEditor(node) {
             || document.querySelector(".apex-source-dialog,.apex-missing-menu")) return;
         checkingMedia=true;
         try {
+            // A linked project name (e.g. a typed Project name box) changed: open that project.
+            if (!openedProjectId && syncLinkedWidget(node.graph ?? app.graph, node, "project_name")) { await refresh(); return; }
             const latest=await loadProject(node,openedProjectId);
             if (latest.revision!==project.revision || Object.keys(latest.assets).some(key=>latest.assets[key].missing!==project.assets[key]?.missing)) await refresh(latest);
         } catch (exc) { status.textContent="Media check unavailable — use Reload to retry"; }

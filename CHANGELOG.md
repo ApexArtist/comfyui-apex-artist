@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased local development
+
+- Apex Timeline Editor opens the project named by a linked Project name box (through reroutes and primitive string nodes) on load, Reload and when the box changes, instead of the stale stored name.
+
 ## 2.6.6 - 2026-11-23
 
 - Add sequential shuffled music-video planning, an optional opening role, and short-tail merging.
