@@ -17,6 +17,7 @@ from .apex_audio_lyrics import ApexAudioLyrics
 from .apex_memory_cleanup import ApexMemoryCleanup
 from .apex_music_video_plan import ApexMusicVideoCutawayBrief, ApexMusicVideoPlan, ApexMusicVideoShot
 from .apex_compare import ApexCompare
+from .apex_storyboard import ApexStoryboardEditor, ApexStoryboardShot
 
 # Import API servers to initialize routes
 try:
@@ -74,6 +75,8 @@ NODE_CLASS_MAPPINGS = {
     "ApexMusicVideoShot": ApexMusicVideoShot,
     "ApexMusicVideoCutawayBrief": ApexMusicVideoCutawayBrief,
     "ApexCompare": ApexCompare,
+    "ApexStoryboardEditor": ApexStoryboardEditor,
+    "ApexStoryboardShot": ApexStoryboardShot,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -96,6 +99,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "ApexMusicVideoShot": "Apex Music Video Shot",
     "ApexMusicVideoCutawayBrief": "Apex Music Video Cutaway Brief",
     "ApexCompare": "Apex Compare",
+    "ApexStoryboardEditor": "Apex Storyboard Editor",
+    "ApexStoryboardShot": "Apex Storyboard Shot",
 }
 
 WEB_DIRECTORY = "./web"

@@ -37,7 +37,9 @@
       "Apex Music Video Plan",
       "Apex Compare",
       "Apex Music Video Shot",
-      "Apex Music Video Cutaway Brief"
+      "Apex Music Video Cutaway Brief",
+      "Apex Storyboard Editor",
+      "Apex Storyboard Shot"
     ],
     "install_type": "git",
     "files": [

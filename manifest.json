@@ -337,6 +337,43 @@
       "output_types": [
         "STRING"
       ]
+    },
+    {
+      "id": "ApexStoryboardEditor",
+      "display_name": "Apex Storyboard Editor",
+      "description": "Multitrack image storyboard: each clip's start and length become one shot to generate; outputs an engine-neutral shot list.",
+      "category": "Apex Artist/Video",
+      "input_types": [
+        "STRING",
+        "COMBO",
+        "INT"
+      ],
+      "output_types": [
+        "STRING",
+        "INT",
+        "FLOAT"
+      ]
+    },
+    {
+      "id": "ApexStoryboardShot",
+      "display_name": "Apex Storyboard Shot",
+      "description": "Read one storyboard shot by loop index: image, timeline start, length, track, role and prompt.",
+      "category": "Apex Artist/Video",
+      "input_types": [
+        "STRING",
+        "INT"
+      ],
+      "output_types": [
+        "IMAGE",
+        "BOOLEAN",
+        "FLOAT",
+        "FLOAT",
+        "INT",
+        "INT",
+        "BOOLEAN",
+        "STRING",
+        "BOOLEAN"
+      ]
     }
   ],
   "version": "2.6.6"

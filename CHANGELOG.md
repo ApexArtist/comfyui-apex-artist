@@ -3,6 +3,8 @@
 ## Unreleased local development
 
 - Apex Timeline Editor opens the project named by a linked Project name box (through reroutes and primitive string nodes) on load, Reload and when the box changes, instead of the stale stored name.
+- New Apex Storyboard Editor: a multitrack board of image clips (drop images, 3 s default, drag edges to set 0.25-15 s, snap, zoom, select). A prompt panel gives the selected clip the prompt sent to the video model, and a sound lane shows the linked audio with the selected clip's part highlighted and playable (Space). Each clip's track, start and length become one shot; mode `selected` regenerates only the selected clips. Engine-neutral: music videos, cinematics, any loop.
+- New Apex Storyboard Shot: reads one storyboard shot by loop index (image, prompt, start and length in seconds, frames, track, lip-sync flag, is_last, and the clip's stretch of the audio) to feed generation and the Timeline Editor's placement_start.
 
 ## 2.6.6 - 2026-11-23
 
