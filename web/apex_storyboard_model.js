@@ -14,7 +14,13 @@ export function parseBoard(text) {
     if (!board || typeof board !== "object" || !Array.isArray(board.clips)) return emptyBoard();
     const clips = board.clips.filter(clip => clip && typeof clip === "object").map(clip => ({ ...clip }));
     const tracks = Math.min(MAX_TRACKS, Math.max(1, Number(board.tracks) || 3, ...clips.map(clip => Number(clip.track) || 1)));
-    return { version: 1, tracks, clips, audio: parseAudio(board.audio) };
+    return { version: 1, tracks, clips, audio: parseAudio(board.audio), rendered: parseRendered(board.rendered) };
+}
+
+// The last finished queue whose results the board has taken in: { prompt_id, at } (at = server time in ms).
+export function parseRendered(rendered) {
+    if (!rendered || typeof rendered !== "object" || !(Number(rendered.at) > 0)) return null;
+    return { prompt_id: String(rendered.prompt_id || ""), at: Number(rendered.at) };
 }
 
 // The board's song clip: file in the input folder, start = seconds into the file, duration = seconds used
@@ -28,7 +34,49 @@ export function parseAudio(audio) {
 export function serializeBoard(board) {
     const data = { version: 1, tracks: board.tracks, clips: board.clips };
     if (board.audio) data.audio = board.audio;
+    if (board.rendered) data.rendered = board.rendered;
     return JSON.stringify(data);
+}
+
+// What a clip renders from: if any of this changes, the clip needs rendering again.
+export function clipLook(clip) {
+    return JSON.stringify([clip.image, clip.prompt, clip.start, clip.duration, clip.track]);
+}
+
+function finishedAt(entry) {
+    const done = (entry?.status?.messages || []).find(message => message?.[0] === "execution_success");
+    return Number(done?.[1]?.timestamp) || 0;
+}
+
+// Read ComfyUI's /history (shared by every browser tab) for successful queues that ran storyboard node `nodeId`
+// after board.rendered. A clip counts as rendered when one of those queues included it and it still looks the
+// same as in the board that queue used. Returns { ids, rendered } or null when there is nothing new.
+export function renderedFromHistory(board, history, nodeId) {
+    const since = board.rendered?.at || 0;
+    const runs = [];
+    for (const [promptId, entry] of Object.entries(history || {})) {
+        if (entry?.status?.status_str !== "success") continue;
+        const at = finishedAt(entry);
+        if (!(at > since)) continue;
+        const inputs = entry.prompt?.[2] || {};
+        for (const [key, output] of Object.entries(entry.outputs || {})) {
+            const ids = output?.apex_storyboard_rendering;
+            if (!Array.isArray(ids) || String(key).split(":").pop() !== String(nodeId)) continue;
+            const used = inputs[key]?.inputs?.storyboard;
+            if (typeof used === "string") runs.push({ promptId, at, ids, used: parseBoard(used) });
+        }
+    }
+    if (!runs.length) return null;
+    runs.sort((a, b) => a.at - b.at);
+    const done = new Set();
+    for (const run of runs) {
+        const was = new Map(run.used.clips.map(clip => [clip.id, clipLook(clip)]));
+        for (const clip of board.clips) {
+            if (run.ids.includes(clip.id) && was.get(clip.id) === clipLook(clip)) done.add(clip.id);
+        }
+    }
+    const last = runs[runs.length - 1];
+    return { ids: [...done], rendered: { prompt_id: last.promptId, at: last.at } };
 }
 
 // Where the song clip sits on the board, given the decoded file length (0 if unknown).

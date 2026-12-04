@@ -1,6 +1,6 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
-import { DEFAULT_SECONDS, MAX_TRACKS, MAX_SECONDS, addClip, boardEnd, clampDuration, clipAt, computePeaks,
+import { DEFAULT_SECONDS, MAX_TRACKS, MAX_SECONDS, addClip, boardEnd, clampDuration, clipAt, computePeaks, renderedFromHistory,
     emptyBoard, imageUrlParts, newId, orderedClips, overlapping, parseBoard, round, serializeBoard, snapTime, songSpan,
     trackEnd } from "./apex_storyboard_model.js";
 
@@ -113,7 +113,7 @@ function makeEditor(node) {
     let snapping = node.properties?.apexStoryboardSnap !== false;
     let drag = null, menu = null, destroyed = false;
     let sound = { key: null, peaks: [], perSecond: 40, buffer: null, fileSeconds: 0, label: "No song" };
-    let songSelected = false, pendingRender = null;
+    let songSelected = false;
     let playing = null, playhead = Math.max(0, Number(node.properties?.apexStoryboardPlayhead) || 0);
 
     const root = el("section", { className: "apex-sb", tabIndex: -1 });
@@ -209,9 +209,10 @@ function makeEditor(node) {
         return Math.max(0, (clientX - box.left) / pps);
     }
 
+    // Lanes run top-down from the highest track to V1, like the Timeline Editor (upper tracks cover lower ones).
     function trackAt(clientY) {
         const box = lanes.getBoundingClientRect();
-        return Math.min(board.tracks, Math.max(1, Math.floor((clientY - box.top) / LANE) + 1));
+        return Math.min(board.tracks, Math.max(1, board.tracks - Math.floor((clientY - box.top) / LANE)));
     }
 
     function snap(time, ignore) {
@@ -231,7 +232,7 @@ function makeEditor(node) {
         status.textContent = `${board.clips.length} clips · ${green} green · ${selected} selected · ends ${seconds(end)} · next queue renders ${toRender}${mode === "all" ? " (all)" : ""}`;
 
         heads.replaceChildren(...Array.from({ length: board.tracks }, (_, i) => {
-            const track = i + 1, count = board.clips.filter(c => c.track === track).length;
+            const track = board.tracks - i, count = board.clips.filter(c => c.track === track).length;
             const head = el("div", { className: "apex-sb-head" }, [el("b", { textContent: `V${track}` }),
                 el("span", { textContent: `${count} clip${count === 1 ? "" : "s"}` })]);
             if (track === board.tracks && track > 1 && !count) {
@@ -255,7 +256,7 @@ function makeEditor(node) {
 
         lanes.style.width = `${width}px`;
         lanes.replaceChildren(...Array.from({ length: board.tracks }, (_, i) => {
-            const track = i + 1;
+            const track = board.tracks - i;
             const lane = el("div", { className: "apex-sb-lane" });
             lane.dataset.track = String(track);
             for (const clip of board.clips.filter(c => c.track === track)) lane.append(clipElement(clip, order.get(clip.id), warn.has(clip.id), mode));
@@ -581,8 +582,6 @@ function makeEditor(node) {
 
     function isGreen(clip) { return clip.render !== false; }
 
-    function look(clip) { return JSON.stringify([clip.image, clip.prompt, clip.start, clip.duration, clip.track]); }
-
     function setRender(clips, value) {
         clips.forEach(c => { c.render = value; });
         commit();
@@ -683,7 +682,7 @@ function makeEditor(node) {
         if (![...(event.dataTransfer?.types || [])].includes("Files")) return;
         event.preventDefault(); event.stopPropagation();
         lanes.querySelectorAll(".drop").forEach(lane => lane.classList.remove("drop"));
-        lanes.children[trackAt(event.clientY) - 1]?.classList.add("drop");
+        lanes.children[board.tracks - trackAt(event.clientY)]?.classList.add("drop");
     });
     lanes.addEventListener("dragleave", () => lanes.querySelectorAll(".drop").forEach(lane => lane.classList.remove("drop")));
     lanes.addEventListener("drop", event => {
@@ -757,19 +756,13 @@ function makeEditor(node) {
     return {
         element: root,
         reload() { board = parseBoard(storyWidget?.value); render(); loadSound(); },
-        // The storyboard ran (or was reused from cache) in queue `promptId`: remember which clips went in, and how
-        // they looked, so only unchanged ones turn yellow when that queue finishes.
-        rendering(promptId, ids) {
-            const wanted = ids ?? board.clips.filter(c => (modeWidget?.value === "all") || isGreen(c)).map(c => c.id);
-            pendingRender = { promptId, looks: new Map(board.clips.filter(c => wanted.includes(c.id)).map(c => [c.id, look(c)])) };
-        },
-        queueFinished(promptId, ok) {
-            if (!pendingRender || (promptId && pendingRender.promptId !== promptId)) return;
-            const { looks } = pendingRender;
-            pendingRender = null;
-            if (!ok) return;
-            const done = board.clips.filter(c => looks.get(c.id) === look(c) && isGreen(c));
-            if (done.length) setRender(done, false);
+        // Turn clips yellow that a finished queue rendered unchanged (from any tab, or before this page loaded).
+        syncFromHistory(history) {
+            const found = renderedFromHistory(board, history, node.id);
+            if (!found) return;
+            board.rendered = found.rendered;
+            board.clips.forEach(c => { if (found.ids.includes(c.id)) c.render = false; });
+            commit();
         },
         render,
         destroy() { destroyed = true; stopPlay(); closeMenu(); window.removeEventListener("pointermove", onDrag); },
@@ -780,23 +773,41 @@ function storyboardNodes() {
     return (app.graph?.nodes || []).filter(node => node.type === "ApexStoryboardEditor" && node._apexStoryboard);
 }
 
+// Clip marks come from ComfyUI's history, which every tab can read: queue events only reach the tab that queued.
+let syncing = null;
+function syncStoryboards() {
+    if (syncing || !storyboardNodes().length) return syncing;
+    syncing = (async () => {
+        try {
+            const response = await api.fetchApi("/history?max_items=64");
+            if (!response.ok) return;
+            const history = await response.json();
+            storyboardNodes().forEach(node => node._apexStoryboard.syncFromHistory(history));
+        } catch (error) {
+            console.warn("Apex Storyboard: could not read the queue history", error);
+        } finally {
+            syncing = null;
+        }
+    })();
+    return syncing;
+}
+
 function listenToQueue() {
-    const byId = id => storyboardNodes().find(node => String(node.id) === String(id).split(":").pop() || String(node.id) === String(id));
-    api.addEventListener("executed", ({ detail }) => {
-        const ids = detail?.output?.apex_storyboard_rendering;
-        if (Array.isArray(ids)) byId(detail.display_node ?? detail.node)?._apexStoryboard.rendering(detail.prompt_id, ids);
+    let left = null;
+    api.addEventListener("execution_success", () => syncStoryboards());
+    // Broadcast to every tab: sync when the queue empties, whichever tab queued.
+    api.addEventListener("status", ({ detail }) => {
+        const now = detail?.exec_info?.queue_remaining;
+        if (now === 0 && left > 0) syncStoryboards();
+        left = now;
     });
-    api.addEventListener("execution_cached", ({ detail }) => {
-        for (const id of detail?.nodes || []) byId(id)?._apexStoryboard.rendering(detail.prompt_id, null);
-    });
-    api.addEventListener("execution_success", ({ detail }) => storyboardNodes().forEach(node => node._apexStoryboard.queueFinished(detail?.prompt_id, true)));
-    for (const type of ["execution_error", "execution_interrupted"]) {
-        api.addEventListener(type, ({ detail }) => storyboardNodes().forEach(node => node._apexStoryboard.queueFinished(detail?.prompt_id, false)));
-    }
 }
 
 app.registerExtension({
     name: "ApexArtist.StoryboardEditor",
+    async afterConfigureGraph() {
+        await syncStoryboards();
+    },
     async setup() {
         listenToQueue();
         if (!document.getElementById("apex-storyboard-style")) {

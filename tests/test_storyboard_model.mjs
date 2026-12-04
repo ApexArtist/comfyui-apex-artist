@@ -80,3 +80,23 @@ test("the preview shows the top-track clip under the playhead", () => {
     assert.equal(m.clipAt(board, 4).id, "a");
     assert.equal(m.clipAt(board, 6), null);
 });
+
+test("marks clips rendered from the queue history, from any tab", () => {
+    const clip = (id, prompt, render = true) => ({ id, track: 1, start: 0, duration: 3, image: "", prompt, render });
+    const used = { version: 1, tracks: 1, clips: [clip("a", "one"), clip("b", "two"), clip("c", "three")] };
+    const run = (at, ids, status = "success", node = "7") => ({
+        prompt: [1, "p", { [node]: { class_type: "ApexStoryboardEditor", inputs: { storyboard: JSON.stringify(used) } } }],
+        outputs: { [node]: { apex_storyboard_rendering: ids } },
+        status: { status_str: status, completed: status === "success", messages: [["execution_success", { timestamp: at }]] },
+    });
+    // b was edited after it was queued; c was not in the queue.
+    const board = m.parseBoard(JSON.stringify({ clips: [clip("a", "one"), clip("b", "two!"), clip("c", "three")] }));
+    const found = m.renderedFromHistory(board, { p1: run(100, ["a", "b"]), bad: run(200, ["c"], "error"), other: run(300, ["c"], "success", "8") }, 7);
+    assert.deepEqual(found, { ids: ["a"], rendered: { prompt_id: "p1", at: 100 } });
+    // Already taken in: nothing new, so a clip marked green again by hand stays green.
+    board.rendered = found.rendered;
+    assert.equal(m.renderedFromHistory(board, { p1: run(100, ["a", "b"]) }, 7), null);
+    // Subgraph execution ids match by the last part; the board keeps and saves the mark.
+    assert.deepEqual(m.renderedFromHistory(board, { p2: run(150, ["c"], "success", "40:7") }, 7).ids, ["c"]);
+    assert.deepEqual(JSON.parse(m.serializeBoard(m.parseBoard(m.serializeBoard(board)))).rendered, { prompt_id: "p1", at: 100 });
+});
