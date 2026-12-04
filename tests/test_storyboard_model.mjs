@@ -21,6 +21,7 @@ test("adds 3-second clips after the track end, with no model-specific role", () 
     assert.equal(a.duration, m.DEFAULT_SECONDS);
     assert.equal(b.start, 3);
     assert.equal("role" in a, false);
+    assert.equal(a.render, true, "new clips start green (to render)");
     assert.equal(board.tracks, 4);
     assert.equal(m.boardEnd(board), 6);
     assert.deepEqual(m.orderedClips(board).map(x => x.id), [a.id, c.id, b.id]);
@@ -48,21 +49,16 @@ test("splits image names into /view parts", () => {
     assert.deepEqual(m.imageUrlParts("a.png"), { filename: "a.png", subfolder: "", type: "input" });
 });
 
-test("finds the linked audio file through reroutes, with Apex Audio trims", () => {
-    const load = { id: 1, type: "LoadAudio", widgets: [{ name: "audio", value: "song.mp3" }] };
-    const apex = { id: 2, type: "ApexAudio", inputs: [{ name: "audio", link: null }], widgets: [
-        { name: "audio_file", value: "music/song.wav" }, { name: "start_seconds", value: 12.5 }, { name: "duration_seconds", value: 40 }] };
-    const reroute = { id: 3, type: "Reroute", inputs: [{ link: 30 }] };
-    const editor = link => ({ id: 9, inputs: [{ name: "audio", link }] });
-    const graph = { links: { 10: { origin_id: 1 }, 20: { origin_id: 2 }, 30: { origin_id: 1 }, 31: { origin_id: 3 }, 40: { origin_id: 4 } },
-        getNodeById: id => ({ 1: load, 2: apex, 3: reroute, 4: { id: 4, type: "TrimAudioDuration" } })[id] };
-    assert.deepEqual(m.audioSource(graph, editor(10)), { filename: "song.mp3", start: 0, duration: 0 });
-    assert.deepEqual(m.audioSource(graph, editor(31)), { filename: "song.mp3", start: 0, duration: 0 });
-    assert.deepEqual(m.audioSource(graph, editor(20)), { filename: "music/song.wav", start: 12.5, duration: 40 });
-    assert.equal(m.audioSource(graph, editor(40)), null);
-    assert.equal(m.audioSource(graph, editor(null)), null);
-    apex.inputs[0].link = 99;
-    assert.equal(m.audioSource(graph, editor(20)), null);
+test("keeps the board's song clip and places it on the board", () => {
+    const board = m.parseBoard(JSON.stringify({ clips: [], audio: { file: "storyboard/song.mp3", start: 28.9, duration: 40, offset: 2 } }));
+    assert.deepEqual(board.audio, { file: "storyboard/song.mp3", start: 28.9, duration: 40, offset: 2 });
+    assert.equal(JSON.parse(m.serializeBoard(board)).audio.offset, 2);
+    assert.equal("audio" in JSON.parse(m.serializeBoard(m.emptyBoard())), false);
+    assert.equal(m.parseBoard(JSON.stringify({ clips: [], audio: { file: "" } })).audio, null);
+    assert.deepEqual(m.songSpan(board.audio, 300), { offset: 2, start: 28.9, length: 40, end: 42 });
+    assert.equal(m.songSpan({ file: "a", start: 10, duration: 0, offset: 0 }, 70).length, 60);
+    assert.equal(m.songSpan({ file: "a", start: 10, duration: 0, offset: 0 }, 0).length, Infinity);
+    assert.equal(m.songSpan(null), null);
 });
 
 test("computes normalised peaks over a trimmed window", () => {

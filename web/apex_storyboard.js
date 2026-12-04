@@ -1,7 +1,7 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
-import { DEFAULT_SECONDS, MAX_TRACKS, MAX_SECONDS, addClip, audioSource, boardEnd, clampDuration, clipAt, computePeaks,
-    emptyBoard, imageUrlParts, newId, orderedClips, overlapping, parseBoard, round, serializeBoard, snapTime,
+import { DEFAULT_SECONDS, MAX_TRACKS, MAX_SECONDS, addClip, boardEnd, clampDuration, clipAt, computePeaks,
+    emptyBoard, imageUrlParts, newId, orderedClips, overlapping, parseBoard, round, serializeBoard, snapTime, songSpan,
     trackEnd } from "./apex_storyboard_model.js";
 
 const LANE = 64, RULER = 22, HEADER = 112, AUDIO = 56, SNAP_PX = 15, UPLOAD_FOLDER = "storyboard";
@@ -34,8 +34,11 @@ const STYLE = `
 .apex-sb-lane:nth-child(odd){background:#181b21}.apex-sb-lane.drop{background:#203047}
 .apex-sb-clip{position:absolute;top:4px;height:${LANE - 9}px;box-sizing:border-box;border:1px solid #4a5263;border-radius:4px;
   background:#2b3240 repeat-x;background-size:auto 100%;overflow:hidden;cursor:grab}
-.apex-sb-clip.sel{border:2px solid #f0b429;box-shadow:0 0 0 1px #000}
-.apex-sb-clip.warn{border-color:#e5484d}.apex-sb-clip.dim{opacity:.38}
+.apex-sb-clip.todo{border:2px solid #3ecf6e}.apex-sb-clip.done{border:2px solid #f0b429}
+.apex-sb-clip.sel{box-shadow:0 0 0 2px #ffffff,0 0 0 3px #000}
+.apex-sb-clip.warn{border-color:#e5484d}
+.apex-sb-clip .dot{position:absolute;right:3px;bottom:3px;width:11px;height:11px;border-radius:50%;border:1px solid #000;cursor:pointer}
+.apex-sb-clip.todo .dot{background:#3ecf6e}.apex-sb-clip.done .dot{background:#f0b429}
 .apex-sb-clip .lbl{position:absolute;left:3px;top:2px;right:3px;background:rgba(0,0,0,.62);border-radius:3px;padding:0 4px;
   font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 .apex-sb-clip .h{position:absolute;top:0;bottom:0;width:7px;cursor:ew-resize}.apex-sb-clip .h.l{left:0}.apex-sb-clip .h.r{right:0}
@@ -82,7 +85,7 @@ function hideWidget(widget) {
     if (widget.inputEl) widget.inputEl.style.display = "none";
 }
 
-async function uploadImage(file) {
+async function uploadFile(file) {
     const form = new FormData();
     form.append("image", file);
     form.append("subfolder", UPLOAD_FOLDER);
@@ -92,6 +95,11 @@ async function uploadImage(file) {
     const data = await response.json();
     return data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
 }
+
+const IMAGE_EXT = /\.(png|jpe?g|jfif|webp|gif|bmp|tiff?|avif|heic|heif)$/i;
+const AUDIO_EXT = /\.(mp3|wav|flac|ogg|oga|opus|m4a|aac|aiff?|wma|mp4|m4v|mov|webm|mkv|avi)$/i;
+function isImageFile(file) { return file.type.startsWith("image/") || (!file.type && IMAGE_EXT.test(file.name)); }
+function isAudioFile(file) { return file.type.startsWith("audio/") || file.type.startsWith("video/") || (!file.type && AUDIO_EXT.test(file.name)); }
 
 function imageUrl(name) {
     return api.apiURL(`/view?${new URLSearchParams(imageUrlParts(name))}`);
@@ -104,12 +112,14 @@ function makeEditor(node) {
     let pps = Number(node.properties?.apexStoryboardZoom) || 40;
     let snapping = node.properties?.apexStoryboardSnap !== false;
     let drag = null, menu = null, destroyed = false;
-    let sound = { key: null, peaks: [], duration: 0, perSecond: 40, buffer: null, offset: 0, label: "Not connected" };
+    let sound = { key: null, peaks: [], perSecond: 40, buffer: null, fileSeconds: 0, label: "No song" };
+    let songSelected = false, pendingRender = null;
     let playing = null, playhead = Math.max(0, Number(node.properties?.apexStoryboardPlayhead) || 0);
 
     const root = el("section", { className: "apex-sb", tabIndex: -1 });
     const status = el("span", { className: "apex-sb-status" });
     const fileInput = el("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
+    const audioInput = el("input", { type: "file", accept: "audio/*,video/*", hidden: true });
     const snapButton = el("button", { textContent: "Snap", title: "Snap to the grid and clip edges (S)" });
     const playButton = el("button", { className: "play", textContent: "▶ Play", title: "Play from the playhead (Space)" });
     const timeLabel = el("span", { className: "apex-sb-time" });
@@ -117,18 +127,21 @@ function makeEditor(node) {
         el("button", { textContent: "⏮", title: "Playhead to the start (Home)", onclick: () => seek(0) }),
         playButton, timeLabel,
         el("button", { textContent: "+ Images", title: "Add images as 3-second clips", onclick: () => fileInput.click() }),
+        el("button", { textContent: "+ Audio", title: "Import the song or sound (or drop an audio file on the board)", onclick: () => audioInput.click() }),
         el("button", { textContent: "+ Track", onclick: () => { if (board.tracks < MAX_TRACKS) { board.tracks += 1; commit(); } } }),
         el("button", { textContent: "Select all", onclick: () => { board.clips.forEach(c => { c.selected = true; }); commit(); } }),
         el("button", { textContent: "Clear selection", onclick: () => { board.clips.forEach(c => { c.selected = false; }); commit(); } }),
+        el("button", { textContent: "● All green", title: "Mark every clip for render", style: "color:#3ecf6e", onclick: () => setRender(board.clips, true) }),
+        el("button", { textContent: "● All done", title: "Mark every clip as rendered (yellow)", style: "color:#f0b429", onclick: () => setRender(board.clips, false) }),
         el("button", { textContent: "Delete", title: "Delete selected clips (Del)", onclick: () => deleteSelected() }),
         snapButton,
         el("span", { className: "apex-sb-hint", textContent: "Drop images on a track · drag edges to set seconds · click the ruler to move the playhead · Ctrl+wheel zoom" }),
-        status, fileInput]);
+        status, fileInput, audioInput]);
     const heads = el("div", { className: "apex-sb-heads" });
     const ruler = el("div", { className: "apex-sb-ruler" });
     const lanes = el("div");
     const canvas = el("canvas");
-    const audioLane = el("div", { className: "apex-sb-audio", title: "Sound lane: the audio linked to this node. The selected clip's part is highlighted." }, [canvas]);
+    const audioLane = el("div", { className: "apex-sb-audio", title: "Sound lane: drag the song to move it, drag its edges to trim. The selected clip's part is highlighted. Right-click for options." }, [canvas]);
     const playheadLine = el("div", { className: "apex-sb-playhead" });
     const scroll = el("div", { className: "apex-sb-scroll" }, [ruler, lanes, audioLane, playheadLine]);
     const monitorImage = el("img", { alt: "" });
@@ -170,6 +183,7 @@ function makeEditor(node) {
         const clip = board.clips.find(c => c.id === inspected);
         if (!clip) return;
         clip.prompt = promptBox.value;
+        if (clip.render === false) { clip.render = true; render(); }
         if (storyWidget) storyWidget.value = serializeBoard(board);
         node.setDirtyCanvas?.(true, true);
     });
@@ -185,6 +199,7 @@ function makeEditor(node) {
         if (storyWidget) storyWidget.value = serializeBoard(board);
         node.properties = { ...(node.properties || {}), apexStoryboardZoom: pps, apexStoryboardSnap: snapping };
         render();
+        loadSound();
         node.setDirtyCanvas?.(true, true);
         app.graph?.setDirtyCanvas?.(true, true);
     }
@@ -208,11 +223,12 @@ function makeEditor(node) {
         const warn = overlapping(board);
         const order = new Map(orderedClips(board).map((clip, i) => [clip.id, i + 1]));
         const end = boardEnd(board);
-        const width = Math.max(60, end + 15, sound.duration + 5) * pps;
+        const song = span();
+        const width = Math.max(60, end + 15, (song && Number.isFinite(song.end) ? song.end : 0) + 5) * pps;
         snapButton.classList.toggle("on", snapping);
-        const selected = board.clips.filter(c => c.selected).length;
-        const toGenerate = mode === "selected" ? selected : board.clips.length;
-        status.textContent = `${board.clips.length} clips · ${selected} selected · ends ${seconds(end)} · generates ${toGenerate} (${mode})`;
+        const selected = board.clips.filter(c => c.selected).length, green = board.clips.filter(isGreen).length;
+        const toRender = mode === "all" ? board.clips.length : green;
+        status.textContent = `${board.clips.length} clips · ${green} green · ${selected} selected · ends ${seconds(end)} · next queue renders ${toRender}${mode === "all" ? " (all)" : ""}`;
 
         heads.replaceChildren(...Array.from({ length: board.tracks }, (_, i) => {
             const track = i + 1, count = board.clips.filter(c => c.track === track).length;
@@ -224,7 +240,7 @@ function makeEditor(node) {
             }
             return head;
         }), el("div", { className: "apex-sb-head audio" }, [el("b", { textContent: "♫ Audio" }),
-            el("span", { textContent: sound.label, title: sound.label })]));
+            el("span", { textContent: soundLabel(), title: soundLabel() })]));
 
         const step = pps >= 60 ? 1 : pps >= 20 ? 5 : pps >= 8 ? 10 : 30;
         const ticks = [];
@@ -253,7 +269,8 @@ function makeEditor(node) {
 
     // Playhead, preview monitor and transport
     function playEnd() {
-        return Math.max(boardEnd(board), sound.duration || 0);
+        const song = span();
+        return Math.max(boardEnd(board), song && Number.isFinite(song.end) ? song.end : 0);
     }
 
     function currentTime() {
@@ -312,16 +329,16 @@ function makeEditor(node) {
         if (end <= 0) return;
         if (from >= end - 0.02) from = 0;
         let source = null;
-        if (sound.buffer) {
+        const song = span();
+        if (sound.buffer && song) {
             const ctx = audioCtx();
             ctx.resume?.();
-            const offset = sound.offset + from;
-            const length = Math.min(end, sound.duration || end) - from;
-            if (offset < sound.buffer.duration && length > 0) {
+            const at = Math.max(from, song.offset), until = Math.min(end, song.end);
+            if (until > at) {
                 source = ctx.createBufferSource();
                 source.buffer = sound.buffer;
                 source.connect(ctx.destination);
-                source.start(0, offset, length);
+                source.start(ctx.currentTime + (at - from), song.start + (at - song.offset), until - at);
             }
         }
         // Follow the audio clock only while it runs; a suspended context (no click yet) would freeze the playhead.
@@ -334,7 +351,7 @@ function makeEditor(node) {
             if (t >= mine.stopAt - 1e-3) {
                 try { mine.source?.stop(); } catch {}
                 playing = null;
-                playhead = clipId ? from : mine.stopAt;
+                playhead = clipId ? from : 0;
                 savePlayhead();
                 render();
                 return;
@@ -373,61 +390,133 @@ function makeEditor(node) {
         g.clearRect(0, 0, view, AUDIO);
         const windows = board.clips.filter(c => c.selected).map(c => [c.start, c.start + c.duration]);
         for (const [a, b] of windows) { g.fillStyle = "rgba(240,180,41,.16)"; g.fillRect(a * pps - left, 0, (b - a) * pps, AUDIO); }
-        const { peaks, perSecond } = sound, mid = (AUDIO - 1) / 2;
-        if (!peaks.length) {
-            g.fillStyle = "#5d6576"; g.font = "11px system-ui,sans-serif";
-            g.fillText("Connect audio (Load Audio or Apex Audio) to see it here; any audio shows after a run.", 8, mid + 4);
+        const song = span(), mid = (AUDIO - 1) / 2;
+        g.font = "11px system-ui,sans-serif";
+        if (!song) {
+            g.fillStyle = "#5d6576";
+            g.fillText("No song: click + Audio or drop an audio file here. Drag it to move, drag its edges to trim.", 8, mid + 4);
+            return;
         }
-        for (let x = 0; x < view && peaks.length; x++) {
-            const t = (left + x) / pps, a = Math.floor(t * perSecond);
+        const x0 = song.offset * pps - left, x1 = Number.isFinite(song.length) ? x0 + song.length * pps : view;
+        g.fillStyle = "#1b2533"; g.fillRect(x0, 2, x1 - x0, AUDIO - 5);
+        g.strokeStyle = songSelected ? "#f0b429" : "#4a5263"; g.lineWidth = songSelected ? 2 : 1;
+        g.strokeRect(x0 + 0.5, 2.5, x1 - x0 - 1, AUDIO - 6);
+        const { peaks, perSecond } = sound;
+        for (let x = Math.max(0, Math.floor(x0)); x < Math.min(view, x1) && peaks.length; x++) {
+            const t = (left + x) / pps, fileT = song.start + (t - song.offset);
+            const a = Math.floor(fileT * perSecond);
+            if (a < 0) continue;
             if (a >= peaks.length) break;
-            const b = Math.max(a + 1, Math.floor((t + 1 / pps) * perSecond));
+            const b = Math.max(a + 1, Math.floor((fileT + 1 / pps) * perSecond));
             let peak = 0;
             for (let i = a; i < b && i < peaks.length; i++) peak = Math.max(peak, peaks[i]);
             g.fillStyle = windows.some(([s, e]) => t >= s && t < e) ? "#f0b429" : "#4f7fae";
-            const h = Math.max(1, peak * (mid - 3));
+            const h = Math.max(1, peak * (mid - 5));
             g.fillRect(x, mid - h, 1, h * 2);
         }
+        g.fillStyle = "rgba(0,0,0,.62)";
+        const name = board.audio.file.split("/").pop(), labelX = Math.max(x0, 0) + 4;
+        g.fillRect(labelX - 2, 4, Math.min(260, g.measureText(name).width + 6), 14);
+        g.fillStyle = "#e6e9f0"; g.fillText(name, labelX + 1, 15);
+    }
+
+    function span() {
+        return songSpan(board.audio, sound.key === board.audio?.file ? sound.fileSeconds : 0);
+    }
+
+    function soundLabel() {
+        if (!board.audio) return "No song";
+        if (sound.key !== board.audio.file || !sound.buffer) return sound.label;
+        const song = span();
+        return `${board.audio.file.split("/").pop()} · from ${seconds(song.start)} · ${song.length.toFixed(1)} s at ${seconds(song.offset)}`;
+    }
+
+    async function addAudio(file) {
+        status.textContent = `Uploading ${file.name}…`;
+        try {
+            const name = await uploadFile(file);
+            if (destroyed) return;
+            board.audio = { file: name, start: 0, duration: 0, offset: 0 };
+            commit();
+        } catch (exc) { status.textContent = `${file.name}: ${exc.message}`; }
+    }
+
+    function songHandle(clientX) {
+        const song = span();
+        if (!song) return null;
+        const t = timeAt(clientX), x = (t - song.offset) * pps, w = song.length * pps;
+        if (t < song.offset || t > song.end) return null;
+        if (x <= 7) return "left";
+        if (Number.isFinite(w) && w - x <= 7) return "right";
+        return "move";
+    }
+
+    function onAudioDown(event) {
+        if (event.button !== 0) return;
+        const handle = songHandle(event.clientX);
+        if (!handle) { if (songSelected) { songSelected = false; drawAudio(); } scrub(event); return; }
+        event.preventDefault(); event.stopPropagation();
+        root.focus({ preventScroll: true });
+        songSelected = true;
+        const base = { ...board.audio }, length = span().length, startX = event.clientX;
+        let moved = false;
+        const move = e => {
+            if (!moved && Math.abs(e.clientX - startX) < 3) return;
+            moved = true;
+            const dt = (e.clientX - startX) / pps;
+            if (handle === "move") {
+                board.audio.offset = round(Math.max(0, snap(base.offset + dt, new Set())));
+            } else if (handle === "left") {
+                const limit = Number.isFinite(length) ? length - 0.25 : Infinity;
+                const d = Math.min(limit, Math.max(-Math.min(base.start, base.offset), snap(base.offset + dt, new Set()) - base.offset));
+                board.audio.offset = round(base.offset + d);
+                board.audio.start = round(base.start + d);
+                board.audio.duration = Number.isFinite(length) ? round(length - d) : 0;
+            } else {
+                const most = sound.fileSeconds ? sound.fileSeconds - base.start : Infinity;
+                board.audio.duration = round(Math.min(most, Math.max(0.25, snap(base.offset + length + dt, new Set()) - base.offset)));
+            }
+            render();
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", () => {
+            window.removeEventListener("pointermove", move);
+            if (moved) commit(); else { seek(timeAt(startX)); drawAudio(); }
+        }, { once: true });
     }
 
     async function loadSound() {
-        const graph = node.graph || app.graph;
-        const source = audioSource(graph, node);
-        const key = source ? `${source.filename}|${source.start}|${source.duration}` : null;
+        const key = board.audio?.file || null;
         if (key === sound.key) return;
-        sound.key = key;
-        if (!source) {
-            const linked = node.inputs?.find(input => input.name === "audio")?.link != null;
-            if (!sound.fromRun) sound = { ...sound, peaks: [], duration: 0, buffer: null, label: linked ? "Shows after a run" : "Not connected" };
-            render();
-            return;
-        }
-        sound.label = `Loading ${source.filename.split("/").pop()}…`;
+        sound = { key, peaks: [], perSecond: 40, buffer: null, fileSeconds: 0, label: key ? `Loading ${key.split("/").pop()}…` : "No song" };
         render();
+        if (!key) return;
         try {
-            const response = await api.fetchApi(`/view?${new URLSearchParams(imageUrlParts(source.filename))}`);
+            const response = await api.fetchApi(`/view?${new URLSearchParams(imageUrlParts(key))}`);
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const buffer = await audioCtx().decodeAudioData(await response.arrayBuffer());
             if (destroyed || sound.key !== key) return;
             const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
-            const data = computePeaks(channels, buffer.sampleRate, { start: source.start, duration: source.duration });
-            sound = { key, peaks: data.peaks, duration: data.duration, perSecond: data.perSecond, buffer, offset: source.start,
-                fromRun: false, label: source.filename.split("/").pop() };
+            const data = computePeaks(channels, buffer.sampleRate);
+            sound = { key, peaks: data.peaks, perSecond: data.perSecond, buffer, fileSeconds: buffer.duration, label: key.split("/").pop() };
         } catch (exc) {
-            if (sound.key === key) sound = { ...sound, peaks: [], duration: 0, buffer: null, label: `Can't read audio (${exc.message})` };
+            if (sound.key === key) sound = { ...sound, label: `Can't read audio (${exc.message})` };
         }
         render();
     }
+
     function clipElement(clip, number, warned, mode) {
         const item = el("div", { className: "apex-sb-clip", title: clip.prompt || clip.image || "Empty clip" });
         item.classList.toggle("sel", !!clip.selected);
         item.classList.toggle("warn", warned);
-        item.classList.toggle("dim", mode === "selected" && !clip.selected);
+        item.classList.toggle(isGreen(clip) ? "todo" : "done", true);
         item.style.left = `${clip.start * pps}px`;
         item.style.width = `${Math.max(6, clip.duration * pps)}px`;
         if (clip.image) item.style.backgroundImage = `url("${imageUrl(clip.image)}")`;
         item.append(el("div", { className: "lbl", textContent: `#${number} · ${clip.duration.toFixed(2).replace(/0$/, "")}s${clip.prompt ? " · ✎" : ""}${warned ? " · overlap" : ""}` }),
-            el("div", { className: "h l" }), el("div", { className: "h r" }));
+            el("div", { className: "h l" }), el("div", { className: "h r" }),
+            el("div", { className: "dot", title: isGreen(clip) ? "Green: renders next queue. Click to mark done (yellow)." : "Yellow: rendered. Click to mark green (render again)." }));
+        item.lastChild.addEventListener("pointerdown", event => { event.stopPropagation(); event.preventDefault(); setRender([clip], !isGreen(clip)); });
         item.addEventListener("pointerdown", event => startDrag(event, clip));
         item.addEventListener("dblclick", event => { event.stopPropagation(); editPrompt(clip); });
         item.addEventListener("contextmenu", event => { event.preventDefault(); event.stopPropagation(); openMenu(event, clip); });
@@ -484,10 +573,19 @@ function makeEditor(node) {
 
     function endDrag() {
         window.removeEventListener("pointermove", onDrag);
-        const clicked = drag && !drag.moved ? drag.clip : null;
+        // Moving or resizing changes the clip's length or its stretch of audio, so it needs a new render.
+        if (drag?.moved) for (const id of drag.origin.keys()) { const c = board.clips.find(x => x.id === id); if (c) c.render = true; }
         drag = null;
         commit();
-        if (clicked && !playing && (playhead < clicked.start || playhead >= clicked.start + clicked.duration)) seek(clicked.start);
+    }
+
+    function isGreen(clip) { return clip.render !== false; }
+
+    function look(clip) { return JSON.stringify([clip.image, clip.prompt, clip.start, clip.duration, clip.track]); }
+
+    function setRender(clips, value) {
+        clips.forEach(c => { c.render = value; });
+        commit();
     }
 
     function deleteSelected() {
@@ -504,22 +602,31 @@ function makeEditor(node) {
     }
 
     async function addFiles(files, track, start) {
-        const images = [...files].filter(file => file.type.startsWith("image/"));
-        if (!images.length) return;
-        let at = start;
-        for (const file of images) {
-            status.textContent = `Uploading ${file.name}…`;
-            try {
-                const image = await uploadImage(file);
+        // Copy the files first: a drop's file list (and a reset file input) empties after the first await.
+        const list = [...(files || [])];
+        const audioFile = list.find(isAudioFile);
+        const images = list.filter(isImageFile);
+        if (!audioFile && !images.length) {
+            if (list.length) status.textContent = `Not an image or audio file: ${list.map(f => f.name).join(", ")}`;
+            return;
+        }
+        if (audioFile) await addAudio(audioFile);
+        let at = start, added = 0;
+        try {
+            for (const file of images) {
+                status.textContent = `Uploading ${file.name}…`;
+                const image = await uploadFile(file);
                 if (destroyed) return;
                 const clip = addClip(board, { track, start: at, image, duration: DEFAULT_SECONDS });
                 at = clip.start + clip.duration;
-            } catch (exc) {
-                status.textContent = `${file.name}: ${exc.message}`;
-                return;
+                added += 1;
             }
+        } catch (exc) {
+            if (added) commit();
+            status.textContent = `${exc.message}`;
+            return;
         }
-        commit();
+        if (images.length) commit();
     }
 
     function closeMenu() { menu?.remove(); menu = null; }
@@ -531,18 +638,21 @@ function makeEditor(node) {
         const item = (label, action) => el("div", { textContent: label, onclick: () => { closeMenu(); action(); } });
         menu = el("div", { className: "apex-sb-menu" }, [
             item("▶ Play from here", () => play(clip.start)),
+            item("● Mark green (render next queue)", () => setRender(targets, true)),
+            item("● Mark done (yellow)", () => setRender(targets, false)),
+            el("hr"),
             item("Edit prompt…", () => editPrompt(clip)),
             item("Replace image…", () => {
                 const picker = el("input", { type: "file", accept: "image/*" });
                 picker.onchange = async () => {
                     const file = picker.files?.[0];
                     if (!file) return;
-                    try { clip.image = await uploadImage(file); commit(); } catch (exc) { status.textContent = exc.message; }
+                    try { clip.image = await uploadFile(file); clip.render = true; commit(); } catch (exc) { status.textContent = exc.message; }
                 };
                 picker.click();
             }),
             item("Duplicate", () => {
-                const copies = targets.map(c => ({ ...c, id: newId(), start: round(trackEnd(board, c.track)), selected: true }));
+                const copies = targets.map(c => ({ ...c, id: newId(), start: round(trackEnd(board, c.track)), selected: true, render: true }));
                 targets.forEach(c => { c.selected = false; });
                 board.clips.push(...copies);
                 commit();
@@ -594,9 +704,10 @@ function makeEditor(node) {
     root.addEventListener("keydown", event => {
         if (event.target.matches?.("input,textarea")) return;
         const key = event.key.toLowerCase();
-        if (key === "delete" || key === "backspace") { deleteSelected(); }
+        if (key === "delete" || key === "backspace") { if (songSelected && !board.clips.some(c => c.selected)) { board.audio = null; songSelected = false; commit(); } else deleteSelected(); }
         else if (key === "a" && (event.ctrlKey || event.metaKey)) { board.clips.forEach(c => { c.selected = true; }); commit(); }
         else if (key === "s" && !event.ctrlKey && !event.metaKey) { snapping = !snapping; commit(); }
+        else if (key === "r" && !event.ctrlKey && !event.metaKey) { const sel = board.clips.filter(c => c.selected); if (sel.length) setRender(sel, !sel.every(isGreen)); }
         else if (key === "escape") { stopPlay(); board.clips.forEach(c => { c.selected = false; }); commit(); }
         else if (key === " ") { togglePlay(); }
         else if (key === "home") { seek(0); }
@@ -608,30 +719,86 @@ function makeEditor(node) {
     snapButton.onclick = () => { snapping = !snapping; commit(); };
     playButton.onclick = () => togglePlay();
     ruler.addEventListener("pointerdown", scrub);
-    audioLane.addEventListener("pointerdown", scrub);
+    audioLane.addEventListener("pointerdown", onAudioDown);
+    audioLane.addEventListener("pointermove", event => {
+        const handle = songHandle(event.clientX);
+        audioLane.style.cursor = handle === "move" ? "grab" : handle ? "ew-resize" : "col-resize";
+    });
+    audioLane.addEventListener("dragover", event => {
+        if (![...(event.dataTransfer?.types || [])].includes("Files")) return;
+        event.preventDefault(); event.stopPropagation();
+    });
+    audioLane.addEventListener("drop", event => {
+        const file = [...(event.dataTransfer?.files || [])].find(isAudioFile);
+        if (!file) return;
+        event.preventDefault(); event.stopPropagation();
+        addAudio(file);
+    });
+    audioLane.addEventListener("contextmenu", event => {
+        event.preventDefault(); event.stopPropagation();
+        closeMenu();
+        const item = (label, action) => el("div", { textContent: label, onclick: () => { closeMenu(); action(); } });
+        menu = el("div", { className: "apex-sb-menu" }, board.audio ? [
+            item("Replace audio…", () => audioInput.click()),
+            item("Reset trim and position", () => { board.audio = { ...board.audio, start: 0, duration: 0, offset: 0 }; commit(); }),
+            el("hr"),
+            item("Remove audio", () => { board.audio = null; songSelected = false; commit(); }),
+        ] : [item("Import audio…", () => audioInput.click())]);
+        menu.style.left = `${event.clientX}px`;
+        menu.style.top = `${event.clientY}px`;
+        document.body.append(menu);
+        setTimeout(() => window.addEventListener("pointerdown", outside, { once: true }), 0);
+    });
+    audioInput.onchange = () => { const file = audioInput.files?.[0]; if (file) addAudio(file); audioInput.value = ""; };
     scroll.addEventListener("scroll", () => drawAudio());
-    const soundTimer = setInterval(() => { if (!destroyed) loadSound(); }, 1500);
 
     render();
     loadSound();
     return {
         element: root,
         reload() { board = parseBoard(storyWidget?.value); render(); loadSound(); },
-        render,
-        executed(message) {
-            const data = message?.apex_storyboard_audio?.[0];
-            if (!data || !Array.isArray(data.peaks)) return;
-            sound = { ...sound, peaks: data.peaks, duration: Number(data.duration) || 0, perSecond: Number(data.per_second) || 40,
-                fromRun: true, label: sound.buffer ? sound.label : "From the last run" };
-            render();
+        // The storyboard ran (or was reused from cache) in queue `promptId`: remember which clips went in, and how
+        // they looked, so only unchanged ones turn yellow when that queue finishes.
+        rendering(promptId, ids) {
+            const wanted = ids ?? board.clips.filter(c => (modeWidget?.value === "all") || isGreen(c)).map(c => c.id);
+            pendingRender = { promptId, looks: new Map(board.clips.filter(c => wanted.includes(c.id)).map(c => [c.id, look(c)])) };
         },
-        destroy() { destroyed = true; clearInterval(soundTimer); stopPlay(); closeMenu(); window.removeEventListener("pointermove", onDrag); },
+        queueFinished(promptId, ok) {
+            if (!pendingRender || (promptId && pendingRender.promptId !== promptId)) return;
+            const { looks } = pendingRender;
+            pendingRender = null;
+            if (!ok) return;
+            const done = board.clips.filter(c => looks.get(c.id) === look(c) && isGreen(c));
+            if (done.length) setRender(done, false);
+        },
+        render,
+        destroy() { destroyed = true; stopPlay(); closeMenu(); window.removeEventListener("pointermove", onDrag); },
     };
+}
+
+function storyboardNodes() {
+    return (app.graph?.nodes || []).filter(node => node.type === "ApexStoryboardEditor" && node._apexStoryboard);
+}
+
+function listenToQueue() {
+    const byId = id => storyboardNodes().find(node => String(node.id) === String(id).split(":").pop() || String(node.id) === String(id));
+    api.addEventListener("executed", ({ detail }) => {
+        const ids = detail?.output?.apex_storyboard_rendering;
+        if (Array.isArray(ids)) byId(detail.display_node ?? detail.node)?._apexStoryboard.rendering(detail.prompt_id, ids);
+    });
+    api.addEventListener("execution_cached", ({ detail }) => {
+        for (const id of detail?.nodes || []) byId(id)?._apexStoryboard.rendering(detail.prompt_id, null);
+    });
+    api.addEventListener("execution_success", ({ detail }) => storyboardNodes().forEach(node => node._apexStoryboard.queueFinished(detail?.prompt_id, true)));
+    for (const type of ["execution_error", "execution_interrupted"]) {
+        api.addEventListener(type, ({ detail }) => storyboardNodes().forEach(node => node._apexStoryboard.queueFinished(detail?.prompt_id, false)));
+    }
 }
 
 app.registerExtension({
     name: "ApexArtist.StoryboardEditor",
     async setup() {
+        listenToQueue();
         if (!document.getElementById("apex-storyboard-style")) {
             document.head.append(el("style", { id: "apex-storyboard-style", textContent: STYLE }));
         }
@@ -662,12 +829,6 @@ app.registerExtension({
             const result = configured?.apply(this, arguments);
             hideWidget(this.widgets?.find(widget => widget.name === "storyboard"));
             this._apexStoryboard?.reload();
-            return result;
-        };
-        const executed = nodeType.prototype.onExecuted;
-        nodeType.prototype.onExecuted = function (message) {
-            const result = executed?.apply(this, arguments);
-            this._apexStoryboard?.executed(message);
             return result;
         };
         const removed = nodeType.prototype.onRemoved;

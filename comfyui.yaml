@@ -111,7 +111,7 @@ nodes:
     category: "Apex Artist/Video"
   - id: "ApexStoryboardEditor"
     display_name: "Apex Storyboard Editor"
-    description: "Multitrack image storyboard with per-clip prompts, a sound lane and a playhead preview; outputs each shot's image, prompt and audio as lists for any model, plus a shot list."
+    description: "Multitrack image storyboard with per-clip prompts, its own song on a draggable, trimmable sound lane and a playhead preview; no input sockets; outputs each shot's image, prompt and audio as lists for any model, the song, and a shot list."
     category: "Apex Artist/Video"
   - id: "ApexStoryboardShot"
     display_name: "Apex Storyboard Shot"

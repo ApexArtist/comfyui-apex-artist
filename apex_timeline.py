@@ -338,6 +338,8 @@ class TimelineStore:
                 return None, "unchanged_full"
             return None, "full" if overflow == "Stop" else "bin"
 
+        if placement_start >= 0:
+            self.replace_at(project, track, start)
         clip = {"id": uuid.uuid4().hex, "asset_id": asset_id, "track_index": track_index,
                 "start": start, "source_in": 0.0, "duration": duration, "created_at": _utc_now()}
         if placement_start >= 0 or placement_offset > 0:
@@ -348,6 +350,20 @@ class TimelineStore:
         project.pop("undo", None)
         project.pop("redo", None)
         return clip, "appended"
+
+    @staticmethod
+    def replace_at(project: dict, track: dict, start: float) -> None:
+        """A re-render placed where a clip already starts replaces it; the old take stays in the bin."""
+        half_frame = 0.5 / (float(project.get("fps", 24.0)) or 24.0)
+        old = [clip for clip in track["clips"] if abs(float(clip["start"]) - start) < half_frame]
+        links = {clip.get("link_id") for clip in old} - {None}
+        for clip in old:
+            track["clips"].remove(clip)
+            if clip["asset_id"] not in project["bin"]:
+                project["bin"].append(clip["asset_id"])
+        if links:
+            for audio_track in project.get("audio_tracks", []):
+                audio_track["clips"] = [clip for clip in audio_track["clips"] if clip.get("link_id") not in links]
 
     @staticmethod
     def remember_edit(project: dict) -> None:
@@ -943,7 +959,8 @@ class ApexTimelineEditor(io.ComfyNode):
                 io.Float.Input("target_duration", default=180.0, min=0.0, max=86400.0, step=1.0),
                 io.Combo.Input("overflow", options=["Keep in Bin", "Stop"], default="Keep in Bin"),
                 io.Float.Input("placement_start", default=-1.0, min=-1.0, max=86400.0,
-                               optional=True, advanced=True, tooltip="-1 appends to each track; otherwise place at this timeline time."),
+                               optional=True, advanced=True, tooltip="-1 appends to each track; otherwise place at this timeline time. "
+                                                                     "A clip placed exactly where one already starts on that track replaces it (the old take goes to the bin)."),
                 io.Float.Input("placement_offset", default=0.0, min=0.0, max=86400.0, step=0.01,
                                optional=True, advanced=True, tooltip="Extra seconds before each incoming clip. 0 leaves no gap when appending."),
                 io.Boolean.Input("capture_clip_audio", default=True, optional=True, advanced=True,

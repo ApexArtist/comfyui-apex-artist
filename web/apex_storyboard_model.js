@@ -5,7 +5,7 @@ export const MIN_SECONDS = 0.25;
 export const MAX_TRACKS = 16;
 
 export function emptyBoard() {
-    return { version: 1, tracks: 3, clips: [] };
+    return { version: 1, tracks: 3, clips: [], audio: null };
 }
 
 export function parseBoard(text) {
@@ -14,11 +14,29 @@ export function parseBoard(text) {
     if (!board || typeof board !== "object" || !Array.isArray(board.clips)) return emptyBoard();
     const clips = board.clips.filter(clip => clip && typeof clip === "object").map(clip => ({ ...clip }));
     const tracks = Math.min(MAX_TRACKS, Math.max(1, Number(board.tracks) || 3, ...clips.map(clip => Number(clip.track) || 1)));
-    return { version: 1, tracks, clips };
+    return { version: 1, tracks, clips, audio: parseAudio(board.audio) };
+}
+
+// The board's song clip: file in the input folder, start = seconds into the file, duration = seconds used
+// (0 = to the end of the file), offset = board time where it begins.
+export function parseAudio(audio) {
+    if (!audio || typeof audio !== "object" || typeof audio.file !== "string" || !audio.file) return null;
+    const num = value => Math.max(0, Number(value) || 0);
+    return { file: audio.file, start: num(audio.start), duration: num(audio.duration), offset: num(audio.offset) };
 }
 
 export function serializeBoard(board) {
-    return JSON.stringify({ version: 1, tracks: board.tracks, clips: board.clips });
+    const data = { version: 1, tracks: board.tracks, clips: board.clips };
+    if (board.audio) data.audio = board.audio;
+    return JSON.stringify(data);
+}
+
+// Where the song clip sits on the board, given the decoded file length (0 if unknown).
+export function songSpan(audio, fileSeconds = 0) {
+    if (!audio) return null;
+    const available = fileSeconds > 0 ? Math.max(0, fileSeconds - audio.start) : Infinity;
+    const length = audio.duration > 0 ? Math.min(audio.duration, available) : available;
+    return { offset: audio.offset, start: audio.start, length, end: audio.offset + length };
 }
 
 let counter = 0;
@@ -57,7 +75,7 @@ export function trackEnd(board, track, ignore = new Set()) {
 
 export function addClip(board, { track = 1, start = null, image = "", duration = DEFAULT_SECONDS } = {}) {
     const clip = { id: newId(), track, start: round(start ?? trackEnd(board, track)), duration: clampDuration(duration),
-        image, prompt: "", selected: false };
+        image, prompt: "", selected: false, render: true };
     board.clips.push(clip);
     board.tracks = Math.max(board.tracks, track);
     return clip;
@@ -95,42 +113,6 @@ export function clipAt(board, time) {
         if (time >= clip.start - 1e-6 && time < clip.start + clip.duration - 1e-6 && (!best || clip.track > best.track)) best = clip;
     }
     return best;
-}
-
-function linkById(graph, id) {
-    if (!graph || id == null) return null;
-    const viaGetter = typeof graph.getLink === "function" ? graph.getLink(id) : null;
-    if (viaGetter) return viaGetter;
-    return graph.links instanceof Map ? graph.links.get(id) ?? null : graph.links?.[id] ?? null;
-}
-
-function widgetValue(node, name) {
-    return node?.widgets?.find(widget => widget.name === name)?.value;
-}
-
-// Find the audio file feeding the editor's `audio` input (through reroutes) so the sound lane can show it before a run.
-// Returns {filename, start, duration} (duration 0 = to the end) or null when the audio is computed upstream.
-export function audioSource(graph, node, maxHops = 16) {
-    let linkId = node?.inputs?.find(input => input.name === "audio")?.link;
-    for (let hop = 0; linkId != null && hop < maxHops; hop++) {
-        const link = linkById(graph, linkId);
-        const origin = link && graph.getNodeById?.(link.origin_id);
-        if (!origin) return null;
-        if (origin.type === "Reroute") { linkId = origin.inputs?.[0]?.link; continue; }
-        if (origin.type === "LoadAudio") {
-            const filename = widgetValue(origin, "audio");
-            return typeof filename === "string" && filename ? { filename, start: 0, duration: 0 } : null;
-        }
-        if (origin.type === "ApexAudio") {
-            if (origin.inputs?.find(input => input.name === "audio")?.link != null) return null;
-            const filename = widgetValue(origin, "audio_file");
-            if (typeof filename !== "string" || !filename || filename.startsWith("(none")) return null;
-            return { filename, start: Math.max(0, Number(widgetValue(origin, "start_seconds")) || 0),
-                duration: Math.max(0, Number(widgetValue(origin, "duration_seconds")) || 0) };
-        }
-        return null;
-    }
-    return null;
 }
 
 // Peak level per bucket (0-1) over [start, start + duration) of decoded channel data.

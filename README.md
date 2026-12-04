@@ -24,7 +24,7 @@ Image processing, prompt presets, audio selection and a video timeline editor in
 | Apex Timeline Editor | Edit persistent video/audio tracks and output standard ComfyUI media |
 | Apex V1 Cut Window | Read actual main-track joins for B-roll audio crops and placement |
 | Apex Memory Cleanup | Release completed clip intermediates after saving, collect garbage and clear unused device memory |
-| Apex Storyboard Editor | Arrange image clips with prompts on tracks over a sound lane, play and preview with a playhead; outputs each shot's image, prompt and audio for any model |
+| Apex Storyboard Editor | Drop images and a song straight in (no sockets); arrange, trim and move clips and the song, play and preview with a playhead; outputs each shot's image, prompt and audio for any model |
 | Apex Storyboard Shot | Read one storyboard shot by loop index: image, prompt, start, length, track and its audio |
 
 ## Installation

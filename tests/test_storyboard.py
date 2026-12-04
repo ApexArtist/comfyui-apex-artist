@@ -33,14 +33,22 @@ class StoryboardShotsTests(unittest.TestCase):
         self.assertEqual(data["end_seconds"], 6.0)
         self.assertEqual([s["board_index"] for s in data["shots"]], [0, 1, 2])
 
-    def test_selected_mode_keeps_board_order_and_end(self):
-        data = sb.storyboard_shots(board(
-            {"id": "a", "track": 1, "start": 0, "duration": 3},
-            {"id": "b", "track": 2, "start": 6, "duration": 3, "selected": True}), "selected")
-        self.assertEqual(data["shot_count"], 1)
-        self.assertEqual(data["board_shot_count"], 2)
-        self.assertEqual(data["shots"][0]["board_index"], 1)
+    def test_green_mode_renders_only_green_clips(self):
+        text = board({"id": "a", "track": 1, "start": 0, "duration": 3, "render": False},
+                     {"id": "b", "track": 2, "start": 6, "duration": 3, "selected": True},
+                     {"id": "c", "track": 1, "start": 3, "duration": 3, "render": True})
+        data = sb.storyboard_shots(text, "green")
+        self.assertEqual([s["id"] for s in data["shots"]], ["c", "b"])
+        self.assertEqual(data["board_shot_count"], 3)
+        self.assertEqual([s["board_index"] for s in data["shots"]], [1, 2])
         self.assertEqual(data["end_seconds"], 9.0)
+        self.assertEqual(sb.storyboard_shots(text, "all")["shot_count"], 3)
+        self.assertNotIn("render", data["shots"][0])
+        self.assertNotIn("selected", data["shots"][0])
+
+    def test_marking_and_selecting_do_not_change_the_shot_list(self):
+        a = {"id": "a", "track": 1, "start": 0, "duration": 3, "prompt": "x"}
+        self.assertEqual(sb.storyboard_shots(board(a), "all"), sb.storyboard_shots(board({**a, "render": False, "selected": True}), "all"))
 
     def test_old_role_field_is_ignored_and_empty_board(self):
         data = sb.storyboard_shots(board({"id": "a", "track": 3, "start": 0, "duration": 1, "role": "singing"}))
@@ -62,7 +70,7 @@ class StoryboardShotsTests(unittest.TestCase):
         for text in bad:
             with self.subTest(text=text), self.assertRaises(ValueError):
                 sb.storyboard_shots(text)
-        for kwargs in ({"fps": 0}, {"fps": 24.0}, {"mode": "some"}):
+        for kwargs in ({"fps": 0}, {"fps": 24.0}, {"mode": "selected"}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 sb.storyboard_shots(board(), **kwargs)
 
@@ -90,24 +98,36 @@ class StoryboardAudioTests(unittest.TestCase):
         silent = sb.audio_window(None, 0, 0.5)
         self.assertEqual(tuple(silent["waveform"].shape), (1, 2, 22050))
 
-    def test_peaks_are_normalised_per_bucket(self):
+    def test_board_song_sits_on_board_time(self):
         import torch
-        wave = torch.zeros((1, 2, 400))
-        wave[0, 1, 150] = -0.5
-        wave[0, 0, 390] = 0.25
-        data = sb.audio_peaks({"waveform": wave, "sample_rate": 100}, per_second=1)
-        self.assertEqual(data["duration"], 4.0)
-        self.assertEqual(data["peaks"], [0.0, 1.0, 0.0, 0.5])
+        spec = sb.board_audio({"file": "song.wav", "start": 1, "duration": 2, "offset": 0.5})
+        self.assertEqual(spec, {"file": "song.wav", "start": 1.0, "duration": 2.0, "offset": 0.5})
+        self.assertIsNone(sb.board_audio(None))
+        for bad in ({"file": ""}, {"file": "a", "start": -1}, "song.wav"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                sb.board_audio(bad)
+        wave = torch.arange(10, dtype=torch.float32).reshape(1, 10)
+        with mock.patch.object(sb, "input_path", return_value=pathlib.Path(__file__)),                 mock.patch.object(sb, "_decoded_audio", return_value=(wave, 2)):
+            audio = sb.load_board_audio(spec)
+        self.assertEqual(audio["sample_rate"], 2)
+        self.assertEqual(audio["waveform"].tolist(), [[[0, 2, 3, 4, 5]]])
 
 
 class StoryboardEditorOutputTests(unittest.TestCase):
     def test_editor_outputs_per_shot_lists_for_any_model(self):
         import torch
         audio = {"waveform": torch.ones((1, 2, 1000)), "sample_rate": 100}
-        out = sb.ApexStoryboardEditor.execute(board(
+        text = json.dumps({"version": 1, "tracks": 3, "audio": {"file": "song.wav"}, "clips": [
             {"id": "b", "track": 2, "start": 2, "duration": 3, "prompt": "wide beach"},
-            {"id": "a", "track": 1, "start": 0, "duration": 2, "prompt": "close-up"}), "all", 24, audio)
-        shot_list, count, end, images, prompts, clips, starts, lengths = out.args
+            {"id": "a", "track": 1, "start": 0, "duration": 2, "prompt": "close-up"}]})
+        with mock.patch.object(sb, "load_board_audio", return_value=audio):
+            out = sb.ApexStoryboardEditor.execute(text, "green", 24)
+        shot_list, count, end, images, prompts, clips, starts, lengths, song = out.args
+        self.assertIs(song, audio)
+        self.assertEqual(out.ui["apex_storyboard_rendering"], ["a", "b"])
+        self.assertEqual(sb.ApexStoryboardEditor.execute(board({"id": "a", "duration": 2}), "all", 24).args[8]["waveform"].shape[-1], 88200)
+        self.assertEqual(sb.ApexStoryboardEditor.define_schema().inputs.__len__(), 3)
+        self.assertEqual([i.id for i in sb.ApexStoryboardShot.define_schema().inputs], ["shot_list", "index"])
         self.assertEqual((count, end), (2, 5.0))
         self.assertEqual(prompts, ["close-up", "wide beach"])
         self.assertEqual([tuple(i.shape) for i in images], [(1, 64, 64, 3)] * 2)
@@ -115,7 +135,7 @@ class StoryboardEditorOutputTests(unittest.TestCase):
         self.assertEqual((starts, lengths), ([0.0, 2.0], [2.0, 3.0]))
         self.assertEqual(json.loads(shot_list)["shot_count"], 2)
         schema = sb.ApexStoryboardEditor.define_schema()
-        self.assertEqual([o.is_output_list for o in schema.outputs], [False] * 3 + [True] * 5)
+        self.assertEqual([o.is_output_list for o in schema.outputs], [False] * 3 + [True] * 5 + [False])
 
     def test_shot_outputs_have_no_model_specific_flag(self):
         names = [o.id for o in sb.ApexStoryboardShot.define_schema().outputs]
