@@ -29,7 +29,7 @@ class StoryboardShotsTests(unittest.TestCase):
         self.assertEqual(data["shots"][0]["frames"], 72)
         self.assertEqual(data["shots"][1]["start_frame"], 72)
         self.assertEqual(data["shots"][1]["start_seconds"], 3.0)
-        self.assertEqual([s["role"] for s in data["shots"]], ["singing", "singing", "cutaway"])
+        self.assertNotIn("role", data["shots"][0])
         self.assertEqual(data["end_seconds"], 6.0)
         self.assertEqual([s["board_index"] for s in data["shots"]], [0, 1, 2])
 
@@ -42,9 +42,9 @@ class StoryboardShotsTests(unittest.TestCase):
         self.assertEqual(data["shots"][0]["board_index"], 1)
         self.assertEqual(data["end_seconds"], 9.0)
 
-    def test_role_override_and_empty_board(self):
+    def test_old_role_field_is_ignored_and_empty_board(self):
         data = sb.storyboard_shots(board({"id": "a", "track": 3, "start": 0, "duration": 1, "role": "singing"}))
-        self.assertEqual(data["shots"][0]["role"], "singing")
+        self.assertNotIn("role", data["shots"][0])
         self.assertEqual(sb.storyboard_shots("")["shots"], [])
 
     def test_rejects_bad_data(self):
@@ -55,7 +55,6 @@ class StoryboardShotsTests(unittest.TestCase):
             board({"id": "a", "track": 1, "start": -1, "duration": 1}),
             board({"id": "a", "track": 1, "start": 0, "duration": 16}),
             board({"id": "a", "track": 1, "start": 0, "duration": 0.001}),
-            board({"id": "a", "track": 1, "start": 0, "duration": 1, "role": "dance"}),
             board({"id": "a", "track": 1, "start": 0, "duration": True}),
             board({"id": "a", "track": 1, "start": 0, "duration": 1, "image": 5}),
             board({"id": "a"}, {"id": "a", "start": 4}),
@@ -99,6 +98,29 @@ class StoryboardAudioTests(unittest.TestCase):
         data = sb.audio_peaks({"waveform": wave, "sample_rate": 100}, per_second=1)
         self.assertEqual(data["duration"], 4.0)
         self.assertEqual(data["peaks"], [0.0, 1.0, 0.0, 0.5])
+
+
+class StoryboardEditorOutputTests(unittest.TestCase):
+    def test_editor_outputs_per_shot_lists_for_any_model(self):
+        import torch
+        audio = {"waveform": torch.ones((1, 2, 1000)), "sample_rate": 100}
+        out = sb.ApexStoryboardEditor.execute(board(
+            {"id": "b", "track": 2, "start": 2, "duration": 3, "prompt": "wide beach"},
+            {"id": "a", "track": 1, "start": 0, "duration": 2, "prompt": "close-up"}), "all", 24, audio)
+        shot_list, count, end, images, prompts, clips, starts, lengths = out.args
+        self.assertEqual((count, end), (2, 5.0))
+        self.assertEqual(prompts, ["close-up", "wide beach"])
+        self.assertEqual([tuple(i.shape) for i in images], [(1, 64, 64, 3)] * 2)
+        self.assertEqual([c["waveform"].shape[-1] for c in clips], [200, 300])
+        self.assertEqual((starts, lengths), ([0.0, 2.0], [2.0, 3.0]))
+        self.assertEqual(json.loads(shot_list)["shot_count"], 2)
+        schema = sb.ApexStoryboardEditor.define_schema()
+        self.assertEqual([o.is_output_list for o in schema.outputs], [False] * 3 + [True] * 5)
+
+    def test_shot_outputs_have_no_model_specific_flag(self):
+        names = [o.id for o in sb.ApexStoryboardShot.define_schema().outputs]
+        self.assertEqual(names, ["image", "has_image", "start_seconds", "duration_seconds", "frames", "track",
+                                 "prompt", "is_last", "audio"])
 
 
 class StoryboardImageTests(unittest.TestCase):

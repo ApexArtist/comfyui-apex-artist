@@ -4,10 +4,6 @@ export const MAX_SECONDS = 15;
 export const MIN_SECONDS = 0.25;
 export const MAX_TRACKS = 16;
 
-export function defaultRole(track) {
-    return track === 1 ? "singing" : "cutaway";
-}
-
 export function emptyBoard() {
     return { version: 1, tracks: 3, clips: [] };
 }
@@ -61,7 +57,7 @@ export function trackEnd(board, track, ignore = new Set()) {
 
 export function addClip(board, { track = 1, start = null, image = "", duration = DEFAULT_SECONDS } = {}) {
     const clip = { id: newId(), track, start: round(start ?? trackEnd(board, track)), duration: clampDuration(duration),
-        image, prompt: "", role: defaultRole(track), selected: false };
+        image, prompt: "", selected: false };
     board.clips.push(clip);
     board.tracks = Math.max(board.tracks, track);
     return clip;
@@ -92,7 +88,14 @@ export function imageUrlParts(name) {
     return { filename, subfolder: parts.join("/"), type: "input" };
 }
 
-export const ROLE_LABELS = { singing: "Lip-sync", cutaway: "No lip-sync" };
+// The clip seen at `time`: the highest track wins where clips stack (upper tracks cover lower ones).
+export function clipAt(board, time) {
+    let best = null;
+    for (const clip of board.clips) {
+        if (time >= clip.start - 1e-6 && time < clip.start + clip.duration - 1e-6 && (!best || clip.track > best.track)) best = clip;
+    }
+    return best;
+}
 
 function linkById(graph, id) {
     if (!graph || id == null) return null;

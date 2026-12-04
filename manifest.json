@@ -341,27 +341,34 @@
     {
       "id": "ApexStoryboardEditor",
       "display_name": "Apex Storyboard Editor",
-      "description": "Multitrack image storyboard: each clip's start and length become one shot to generate; outputs an engine-neutral shot list.",
+      "description": "Multitrack image storyboard with per-clip prompts, a sound lane and a playhead preview; outputs each shot's image, prompt and audio as lists for any model, plus a shot list.",
       "category": "Apex Artist/Video",
       "input_types": [
         "STRING",
         "COMBO",
-        "INT"
+        "INT",
+        "AUDIO"
       ],
       "output_types": [
         "STRING",
         "INT",
+        "FLOAT",
+        "IMAGE",
+        "STRING",
+        "AUDIO",
+        "FLOAT",
         "FLOAT"
       ]
     },
     {
       "id": "ApexStoryboardShot",
       "display_name": "Apex Storyboard Shot",
-      "description": "Read one storyboard shot by loop index: image, timeline start, length, track, role and prompt.",
+      "description": "Read one storyboard shot by loop index: image, prompt, timeline start, length, track and its stretch of audio.",
       "category": "Apex Artist/Video",
       "input_types": [
         "STRING",
-        "INT"
+        "INT",
+        "AUDIO"
       ],
       "output_types": [
         "IMAGE",
@@ -370,9 +377,9 @@
         "FLOAT",
         "INT",
         "INT",
-        "BOOLEAN",
         "STRING",
-        "BOOLEAN"
+        "BOOLEAN",
+        "AUDIO"
       ]
     }
   ],

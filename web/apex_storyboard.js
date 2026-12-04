@@ -1,7 +1,7 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
-import { DEFAULT_SECONDS, MAX_TRACKS, MAX_SECONDS, ROLE_LABELS, addClip, audioSource, boardEnd, clampDuration, computePeaks,
-    defaultRole, emptyBoard, imageUrlParts, newId, orderedClips, overlapping, parseBoard, round, serializeBoard, snapTime,
+import { DEFAULT_SECONDS, MAX_TRACKS, MAX_SECONDS, addClip, audioSource, boardEnd, clampDuration, clipAt, computePeaks,
+    emptyBoard, imageUrlParts, newId, orderedClips, overlapping, parseBoard, round, serializeBoard, snapTime,
     trackEnd } from "./apex_storyboard_model.js";
 
 const LANE = 64, RULER = 22, HEADER = 112, AUDIO = 56, SNAP_PX = 15, UPLOAD_FOLDER = "storyboard";
@@ -23,7 +23,11 @@ const STYLE = `
 .apex-sb-head{height:${LANE}px;box-sizing:border-box;border-bottom:1px solid #262a33;padding:6px;display:flex;flex-direction:column;justify-content:center;gap:2px}
 .apex-sb-head b{font-size:13px}.apex-sb-head span{color:#8e97a8;font-size:11px}
 .apex-sb-scroll{flex:1;overflow:auto;position:relative}
-.apex-sb-ruler{position:sticky;top:0;height:${RULER}px;background:#1c1f26;border-bottom:1px solid #2c313c;z-index:3}
+.apex-sb-ruler{position:sticky;top:0;height:${RULER}px;background:#1c1f26;border-bottom:1px solid #2c313c;z-index:3;cursor:col-resize}
+.apex-sb-playhead{position:absolute;top:0;left:0;width:2px;margin-left:-1px;background:#ff5a5a;z-index:5;pointer-events:none}
+.apex-sb-playhead::before{content:"";position:absolute;top:0;left:-5px;border:6px solid transparent;border-top:8px solid #ff5a5a}
+.apex-sb-time{font-variant-numeric:tabular-nums;color:#e6e9f0;min-width:92px;padding:0 4px}
+.apex-sb-bar button.play{min-width:64px}
 .apex-sb-tick{position:absolute;top:0;height:100%;border-left:1px solid #3a4150;color:#8e97a8;font-size:10px;padding-left:3px;box-sizing:border-box}
 .apex-sb-tick.minor{height:35%;top:65%;border-left-color:#2c313c}
 .apex-sb-lane{position:relative;height:${LANE}px;border-bottom:1px solid #262a33;box-sizing:border-box}
@@ -32,17 +36,21 @@ const STYLE = `
   background:#2b3240 repeat-x;background-size:auto 100%;overflow:hidden;cursor:grab}
 .apex-sb-clip.sel{border:2px solid #f0b429;box-shadow:0 0 0 1px #000}
 .apex-sb-clip.warn{border-color:#e5484d}.apex-sb-clip.dim{opacity:.38}
-.apex-sb-clip .lbl{position:absolute;left:3px;top:2px;right:16px;background:rgba(0,0,0,.62);border-radius:3px;padding:0 4px;
+.apex-sb-clip .lbl{position:absolute;left:3px;top:2px;right:3px;background:rgba(0,0,0,.62);border-radius:3px;padding:0 4px;
   font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
-.apex-sb-clip .role{position:absolute;right:3px;top:2px;background:rgba(0,0,0,.62);border-radius:3px;padding:0 3px;font-size:10px;pointer-events:none}
 .apex-sb-clip .h{position:absolute;top:0;bottom:0;width:7px;cursor:ew-resize}.apex-sb-clip .h.l{left:0}.apex-sb-clip .h.r{right:0}
 .apex-sb-menu{position:fixed;z-index:10000;background:#232731;border:1px solid #3a4150;border-radius:5px;padding:4px;min-width:170px;
   font:12px system-ui,sans-serif;color:#e6e9f0;box-shadow:0 6px 20px rgba(0,0,0,.5)}
 .apex-sb-menu div{padding:5px 8px;border-radius:3px;cursor:pointer}.apex-sb-menu div:hover{background:#2f5d8a}
 .apex-sb-menu hr{border:0;border-top:1px solid #3a4150;margin:3px 0}
 .apex-sb-hint{color:#7d8698;font-size:11px}
-.apex-sb-inspect{flex:0 0 auto;display:flex;gap:8px;align-items:stretch;border:1px solid #2c313c;border-radius:4px;padding:6px;background:#1c1f26;min-height:74px}
-.apex-sb-inspect img{width:96px;height:72px;object-fit:cover;border-radius:3px;background:#2b3240;flex:0 0 auto}
+.apex-sb-inspect{flex:0 0 auto;display:flex;gap:8px;align-items:stretch;border:1px solid #2c313c;border-radius:4px;padding:6px;background:#1c1f26;min-height:110px}
+.apex-sb-monitor{position:relative;flex:0 0 auto;width:192px;height:108px;background:#000;border-radius:3px;overflow:hidden}
+.apex-sb-monitor img{width:100%;height:100%;object-fit:contain;display:block}
+.apex-sb-monitor .cap{position:absolute;left:0;right:0;bottom:0;padding:2px 5px;background:rgba(0,0,0,.66);font-size:10px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.apex-sb-monitor .tc{position:absolute;left:4px;top:3px;padding:0 4px;border-radius:3px;background:rgba(0,0,0,.66);font-size:10px;font-variant-numeric:tabular-nums}
+.apex-sb-monitor .gap{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#5d6576;font-size:11px}
 .apex-sb-inspect .meta{flex:0 0 150px;display:flex;flex-direction:column;gap:3px;color:#9aa3b5;font-size:11px}
 .apex-sb-inspect .meta b{color:#e6e9f0;font-size:12px}
 .apex-sb-inspect .meta button{background:#2a2f3a;color:#e6e9f0;border:1px solid #3a4150;border-radius:4px;padding:2px 6px;cursor:pointer;align-self:flex-start}
@@ -97,39 +105,48 @@ function makeEditor(node) {
     let snapping = node.properties?.apexStoryboardSnap !== false;
     let drag = null, menu = null, destroyed = false;
     let sound = { key: null, peaks: [], duration: 0, perSecond: 40, buffer: null, offset: 0, label: "Not connected" };
-    let playing = null;
+    let playing = null, playhead = Math.max(0, Number(node.properties?.apexStoryboardPlayhead) || 0);
 
     const root = el("section", { className: "apex-sb", tabIndex: -1 });
     const status = el("span", { className: "apex-sb-status" });
     const fileInput = el("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
     const snapButton = el("button", { textContent: "Snap", title: "Snap to the grid and clip edges (S)" });
+    const playButton = el("button", { className: "play", textContent: "▶ Play", title: "Play from the playhead (Space)" });
+    const timeLabel = el("span", { className: "apex-sb-time" });
     const bar = el("div", { className: "apex-sb-bar" }, [
+        el("button", { textContent: "⏮", title: "Playhead to the start (Home)", onclick: () => seek(0) }),
+        playButton, timeLabel,
         el("button", { textContent: "+ Images", title: "Add images as 3-second clips", onclick: () => fileInput.click() }),
         el("button", { textContent: "+ Track", onclick: () => { if (board.tracks < MAX_TRACKS) { board.tracks += 1; commit(); } } }),
         el("button", { textContent: "Select all", onclick: () => { board.clips.forEach(c => { c.selected = true; }); commit(); } }),
         el("button", { textContent: "Clear selection", onclick: () => { board.clips.forEach(c => { c.selected = false; }); commit(); } }),
         el("button", { textContent: "Delete", title: "Delete selected clips (Del)", onclick: () => deleteSelected() }),
         snapButton,
-        el("span", { className: "apex-sb-hint", textContent: "Drop images on a track · drag edges to set seconds · Ctrl+wheel zoom · select a clip to write its prompt below" }),
+        el("span", { className: "apex-sb-hint", textContent: "Drop images on a track · drag edges to set seconds · click the ruler to move the playhead · Ctrl+wheel zoom" }),
         status, fileInput]);
     const heads = el("div", { className: "apex-sb-heads" });
     const ruler = el("div", { className: "apex-sb-ruler" });
     const lanes = el("div");
     const canvas = el("canvas");
     const audioLane = el("div", { className: "apex-sb-audio", title: "Sound lane: the audio linked to this node. The selected clip's part is highlighted." }, [canvas]);
-    const scroll = el("div", { className: "apex-sb-scroll" }, [ruler, lanes, audioLane]);
-    const thumb = el("img", { alt: "" });
+    const playheadLine = el("div", { className: "apex-sb-playhead" });
+    const scroll = el("div", { className: "apex-sb-scroll" }, [ruler, lanes, audioLane, playheadLine]);
+    const monitorImage = el("img", { alt: "" });
+    const monitorGap = el("div", { className: "gap", textContent: "No clip here" });
+    const monitorTime = el("div", { className: "tc" });
+    const monitorCaption = el("div", { className: "cap" });
+    const monitor = el("div", { className: "apex-sb-monitor", title: "Preview at the playhead (the top track wins where clips stack)" },
+        [monitorImage, monitorGap, monitorTime, monitorCaption]);
     const meta = el("div", { className: "meta" });
     const promptBox = el("textarea", { placeholder: "Select one clip to write its prompt.", disabled: true, spellcheck: true });
-    const inspector = el("div", { className: "apex-sb-inspect" }, [thumb, meta, promptBox]);
+    const inspector = el("div", { className: "apex-sb-inspect" }, [monitor, meta, promptBox]);
+    let monitorKey = null;
     let inspected = null;
     root.append(bar, el("div", { className: "apex-sb-main" }, [heads, scroll]), inspector);
 
     function renderInspector() {
         const chosen = board.clips.filter(c => c.selected);
         const clip = chosen.length === 1 ? chosen[0] : null;
-        if (clip && clip.image) { thumb.src = imageUrl(clip.image); thumb.style.visibility = "visible"; }
-        else { thumb.removeAttribute("src"); thumb.style.visibility = clip ? "visible" : "hidden"; }
         if (!clip) {
             inspected = null;
             meta.replaceChildren(el("b", { textContent: chosen.length ? `${chosen.length} clips selected` : "No clip selected" }),
@@ -139,18 +156,12 @@ function makeEditor(node) {
             promptBox.placeholder = "Select one clip to write its prompt.";
             return;
         }
-        const role = clip.role || defaultRole(clip.track);
-        const roleButton = el("button", { textContent: role === "singing" ? "♪ Lip-sync · turn off" : "◆ No lip-sync · turn on",
-            onclick: () => { clip.role = role === "singing" ? "cutaway" : "singing"; commit(); } });
-        const playButton = el("button", { textContent: playing?.id === clip.id ? "■ Stop audio" : "▶ Play its audio (Space)",
-            disabled: !sound.buffer, title: sound.buffer ? "Play the part of the audio under this clip" : "Link a Load Audio or Apex Audio file to hear it",
-            onclick: () => togglePlay(clip) });
+        const clipPlay = el("button", { textContent: playing?.clipId === clip.id ? "■ Stop" : "▶ Play this clip",
+            title: "Play just this clip with its audio", onclick: () => playing?.clipId === clip.id ? stopPlay() : play(clip.start, clip.start + clip.duration, clip.id) });
         meta.replaceChildren(el("b", { textContent: `V${clip.track} · ${seconds(clip.start)} → ${seconds(clip.start + clip.duration)}` }),
-            el("span", { textContent: `${clip.duration.toFixed(2)} s · ${clip.image ? clip.image.split("/").pop() : "no image"}` }), roleButton, playButton);
+            el("span", { textContent: `${clip.duration.toFixed(2)} s · ${clip.image ? clip.image.split("/").pop() : "no image"}` }), clipPlay);
         promptBox.disabled = false;
-        promptBox.placeholder = role === "singing"
-            ? "Prompt sent to the video model for this shot: who sings or speaks, action, camera, light, mood."
-            : "Prompt sent to the video model for this shot: what we see, action, camera, light, mood.";
+        promptBox.placeholder = "Prompt for this shot, sent out of the prompts output: what we see, who does what, camera, light, mood.";
         if (inspected !== clip.id || document.activeElement !== promptBox) promptBox.value = clip.prompt || "";
         inspected = clip.id;
     }
@@ -206,7 +217,7 @@ function makeEditor(node) {
         heads.replaceChildren(...Array.from({ length: board.tracks }, (_, i) => {
             const track = i + 1, count = board.clips.filter(c => c.track === track).length;
             const head = el("div", { className: "apex-sb-head" }, [el("b", { textContent: `V${track}` }),
-                el("span", { textContent: `${ROLE_LABELS[defaultRole(track)]} · ${count}` })]);
+                el("span", { textContent: `${count} clip${count === 1 ? "" : "s"}` })]);
             if (track === board.tracks && track > 1 && !count) {
                 head.append(el("span", { textContent: "remove track", style: "cursor:pointer;text-decoration:underline",
                     onclick: () => { board.tracks -= 1; commit(); } }));
@@ -235,8 +246,120 @@ function makeEditor(node) {
             return lane;
         }));
         audioLane.style.width = `${width}px`;
+        playheadLine.style.height = `${RULER + board.tracks * LANE + AUDIO}px`;
         renderInspector();
+        showTime(currentTime());
+    }
+
+    // Playhead, preview monitor and transport
+    function playEnd() {
+        return Math.max(boardEnd(board), sound.duration || 0);
+    }
+
+    function currentTime() {
+        if (!playing) return playhead;
+        const now = playing.audioClock ? audioCtx().currentTime : performance.now() / 1000;
+        return Math.min(playing.stopAt, playing.from + Math.max(0, now - playing.began));
+    }
+
+    function showTime(t) {
+        playheadLine.style.left = `${t * pps}px`;
+        timeLabel.textContent = `${seconds(t)} / ${seconds(playEnd())}`;
+        playButton.textContent = playing ? "❚❚ Pause" : "▶ Play";
+        playButton.classList.toggle("on", !!playing);
+        const clip = clipAt(board, t);
+        const key = clip ? `${clip.id}|${clip.image}|${clip.prompt}` : null;
+        if (key !== monitorKey) {
+            monitorKey = key;
+            if (clip?.image) { monitorImage.src = imageUrl(clip.image); monitorImage.style.display = "block"; }
+            else { monitorImage.removeAttribute("src"); monitorImage.style.display = "none"; }
+            monitorGap.textContent = clip ? "No image (prompt only)" : "No clip here";
+            monitorGap.style.display = clip?.image ? "none" : "flex";
+            const number = clip ? orderedClips(board).findIndex(c => c.id === clip.id) + 1 : 0;
+            monitorCaption.textContent = clip ? `#${number} · V${clip.track} · ${clip.prompt || "no prompt"}` : "";
+            monitorCaption.style.display = clip ? "block" : "none";
+            monitorCaption.title = clip?.prompt || "";
+        }
+        monitorTime.textContent = seconds(t);
         drawAudio();
+    }
+
+    function savePlayhead() {
+        node.properties = { ...(node.properties || {}), apexStoryboardPlayhead: round(playhead) };
+    }
+
+    function seek(t) {
+        const wasPlaying = playing && !playing.clipId;
+        stopPlay();
+        playhead = Math.max(0, round(t, 0.01));
+        savePlayhead();
+        if (wasPlaying) play(playhead);
+        else showTime(playhead);
+    }
+
+    function stopPlay() {
+        if (!playing) return;
+        playhead = currentTime();
+        try { playing.source?.stop(); } catch {}
+        playing = null;
+        savePlayhead();
+        render();
+    }
+
+    function play(from = playhead, stopAt = null, clipId = null) {
+        stopPlay();
+        const end = stopAt ?? playEnd();
+        if (end <= 0) return;
+        if (from >= end - 0.02) from = 0;
+        let source = null;
+        if (sound.buffer) {
+            const ctx = audioCtx();
+            ctx.resume?.();
+            const offset = sound.offset + from;
+            const length = Math.min(end, sound.duration || end) - from;
+            if (offset < sound.buffer.duration && length > 0) {
+                source = ctx.createBufferSource();
+                source.buffer = sound.buffer;
+                source.connect(ctx.destination);
+                source.start(0, offset, length);
+            }
+        }
+        // Follow the audio clock only while it runs; a suspended context (no click yet) would freeze the playhead.
+        const audioClock = !!source && audioCtx().state === "running";
+        playing = { from, stopAt: end, clipId, source, audioClock, began: audioClock ? audioCtx().currentTime : performance.now() / 1000 };
+        const mine = playing;
+        const tick = () => {
+            if (playing !== mine || destroyed) return;
+            const t = currentTime();
+            if (t >= mine.stopAt - 1e-3) {
+                try { mine.source?.stop(); } catch {}
+                playing = null;
+                playhead = clipId ? from : mine.stopAt;
+                savePlayhead();
+                render();
+                return;
+            }
+            showTime(t);
+            const x = t * pps, view = scroll.clientWidth;
+            if (x < scroll.scrollLeft || x > scroll.scrollLeft + view - 40) scroll.scrollLeft = Math.max(0, x - 40);
+            requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+        render();
+    }
+
+    function togglePlay() {
+        if (playing) stopPlay(); else play(playhead);
+    }
+
+    function scrub(event) {
+        if (event.button !== 0) return;
+        event.preventDefault(); event.stopPropagation();
+        root.focus({ preventScroll: true });
+        seek(timeAt(event.clientX));
+        const move = e => seek(timeAt(e.clientX));
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", () => window.removeEventListener("pointermove", move), { once: true });
     }
 
     function drawAudio() {
@@ -265,36 +388,6 @@ function makeEditor(node) {
             const h = Math.max(1, peak * (mid - 3));
             g.fillRect(x, mid - h, 1, h * 2);
         }
-        if (playing) {
-            const x = (playing.start + (audioCtx().currentTime - playing.began)) * pps - left;
-            g.fillStyle = "#ffffff"; g.fillRect(x, 0, 1.5, AUDIO);
-        }
-    }
-
-    function stopPlay() {
-        if (!playing) return;
-        try { playing.source.stop(); } catch {}
-        playing = null;
-        render();
-    }
-
-    function togglePlay(clip) {
-        if (playing?.id === clip?.id) { stopPlay(); return; }
-        stopPlay();
-        if (!clip || !sound.buffer) return;
-        const ctx = audioCtx();
-        ctx.resume?.();
-        const source = ctx.createBufferSource();
-        source.buffer = sound.buffer;
-        source.connect(ctx.destination);
-        const offset = sound.offset + clip.start;
-        if (offset >= sound.buffer.duration) return;
-        source.start(0, offset, clip.duration);
-        playing = { id: clip.id, source, start: clip.start, began: ctx.currentTime };
-        source.onended = () => { if (playing?.source === source) { playing = null; render(); } };
-        const tick = () => { if (playing?.source === source && !destroyed) { drawAudio(); requestAnimationFrame(tick); } };
-        requestAnimationFrame(tick);
-        render();
     }
 
     async function loadSound() {
@@ -333,9 +426,7 @@ function makeEditor(node) {
         item.style.left = `${clip.start * pps}px`;
         item.style.width = `${Math.max(6, clip.duration * pps)}px`;
         if (clip.image) item.style.backgroundImage = `url("${imageUrl(clip.image)}")`;
-        const role = clip.role || defaultRole(clip.track);
         item.append(el("div", { className: "lbl", textContent: `#${number} · ${clip.duration.toFixed(2).replace(/0$/, "")}s${clip.prompt ? " · ✎" : ""}${warned ? " · overlap" : ""}` }),
-            el("div", { className: "role", textContent: role === "singing" ? "♪" : "◆", title: ROLE_LABELS[role] }),
             el("div", { className: "h l" }), el("div", { className: "h r" }));
         item.addEventListener("pointerdown", event => startDrag(event, clip));
         item.addEventListener("dblclick", event => { event.stopPropagation(); editPrompt(clip); });
@@ -393,8 +484,10 @@ function makeEditor(node) {
 
     function endDrag() {
         window.removeEventListener("pointermove", onDrag);
+        const clicked = drag && !drag.moved ? drag.clip : null;
         drag = null;
         commit();
+        if (clicked && !playing && (playhead < clicked.start || playhead >= clicked.start + clicked.duration)) seek(clicked.start);
     }
 
     function deleteSelected() {
@@ -436,11 +529,8 @@ function makeEditor(node) {
         if (!clip.selected) { board.clips.forEach(c => { c.selected = c === clip; }); render(); }
         const targets = board.clips.filter(c => c.selected);
         const item = (label, action) => el("div", { textContent: label, onclick: () => { closeMenu(); action(); } });
-        const setRole = role => { targets.forEach(c => { c.role = role; }); commit(); };
         menu = el("div", { className: "apex-sb-menu" }, [
-            item("♪ Lip-sync to the audio", () => setRole("singing")),
-            item("◆ No lip-sync", () => setRole("cutaway")),
-            el("hr"),
+            item("▶ Play from here", () => play(clip.start)),
             item("Edit prompt…", () => editPrompt(clip)),
             item("Replace image…", () => {
                 const picker = el("input", { type: "file", accept: "image/*" });
@@ -508,12 +598,17 @@ function makeEditor(node) {
         else if (key === "a" && (event.ctrlKey || event.metaKey)) { board.clips.forEach(c => { c.selected = true; }); commit(); }
         else if (key === "s" && !event.ctrlKey && !event.metaKey) { snapping = !snapping; commit(); }
         else if (key === "escape") { stopPlay(); board.clips.forEach(c => { c.selected = false; }); commit(); }
-        else if (key === " ") { const chosen = board.clips.filter(c => c.selected); togglePlay(chosen.length === 1 ? chosen[0] : null); }
+        else if (key === " ") { togglePlay(); }
+        else if (key === "home") { seek(0); }
+        else if (key === "end") { seek(playEnd()); }
         else return;
         event.preventDefault(); event.stopPropagation();
     });
     root.addEventListener("dblclick", event => event.stopPropagation());
     snapButton.onclick = () => { snapping = !snapping; commit(); };
+    playButton.onclick = () => togglePlay();
+    ruler.addEventListener("pointerdown", scrub);
+    audioLane.addEventListener("pointerdown", scrub);
     scroll.addEventListener("scroll", () => drawAudio());
     const soundTimer = setInterval(() => { if (!destroyed) loadSound(); }, 1500);
 

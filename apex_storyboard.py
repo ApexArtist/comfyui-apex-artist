@@ -1,8 +1,9 @@
 """Apex Storyboard Editor: a multitrack image storyboard whose clips are the shots to generate.
 
-Each clip holds one image (or none), a track, a start and a length in seconds. The editor stores the board as
-JSON in its own widget, so it travels with the workflow. The node turns it into an engine-neutral shot list;
-Apex Storyboard Shot reads one shot by index for a generation loop and loads its image.
+Each clip holds one image (or none), a prompt, a track, a start and a length in seconds. The editor stores the
+board as JSON in its own widget, so it travels with the workflow. Nothing in it is tied to one video model: the
+editor outputs every shot's image, prompt and audio as lists (downstream nodes run once per shot), plus a shot
+list that Apex Storyboard Shot reads one shot at a time inside a loop.
 """
 import json
 import math
@@ -13,7 +14,6 @@ from comfy_api.latest import io
 
 MAX_SHOT_SECONDS = 15.0
 MAX_TRACKS = 16
-ROLES = ("singing", "cutaway")  # stored values; the editor shows them as Lip-sync / No lip-sync
 
 
 def _number(value, name, minimum=0.0, maximum=86400.0):
@@ -22,11 +22,6 @@ def _number(value, name, minimum=0.0, maximum=86400.0):
     if not minimum <= value <= maximum:
         raise ValueError(f"Apex Storyboard: {name} must be between {minimum:g} and {maximum:g}.")
     return float(value)
-
-
-def default_role(track):
-    """Track 1 starts as lip-sync ("singing"); every other track starts without lip-sync ("cutaway")."""
-    return "singing" if track == 1 else "cutaway"
 
 
 def storyboard_shots(text, mode="all", fps=24):
@@ -60,16 +55,13 @@ def storyboard_shots(text, mode="all", fps=24):
         if frames < 1:
             raise ValueError(f"Apex Storyboard: clip {number} is shorter than one frame.")
         frames = min(frames, max_frames)
-        role = clip.get("role") or default_role(track)
-        if role not in ROLES:
-            raise ValueError(f"Apex Storyboard: clip {number} role must be singing or cutaway.")
         image = clip.get("image") or ""
         if not isinstance(image, str):
             raise ValueError(f"Apex Storyboard: clip {number} image must be a file name.")
         prompt = clip.get("prompt") or ""
         if not isinstance(prompt, str):
             raise ValueError(f"Apex Storyboard: clip {number} prompt must be text.")
-        shots.append({"id": clip_id, "track": track, "role": role, "start_frame": start_frame, "frames": frames,
+        shots.append({"id": clip_id, "track": track, "start_frame": start_frame, "frames": frames,
                       "start_seconds": start_frame / fps, "duration_seconds": frames / fps, "image": image,
                       "prompt": prompt, "selected": bool(clip.get("selected"))})
     shots.sort(key=lambda s: (s["start_frame"], s["track"], s["id"]))
@@ -167,8 +159,9 @@ class ApexStoryboardEditor(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="ApexStoryboardEditor", display_name="Apex Storyboard Editor", category="Apex Artist/Video",
-            description="Arrange image clips on tracks; each clip's start and length become one shot to generate. "
-                        "Engine-neutral: connect shot_list to Apex Storyboard Shot inside any generation loop.",
+            description="Arrange image clips with prompts on tracks over the audio; each clip becomes one shot. "
+                        "Works with any model: images, prompts and audio_clips are per-shot lists (the next node runs "
+                        "once per shot), or connect shot_list to Apex Storyboard Shot inside a loop.",
             inputs=[io.String.Input("storyboard", multiline=True, default='{"version": 1, "clips": []}',
                                     tooltip="Managed by the editor. Holds tracks, clips, images and selection."),
                     io.Combo.Input("mode", options=["all", "selected"], default="all",
@@ -176,15 +169,28 @@ class ApexStoryboardEditor(io.ComfyNode):
                     io.Int.Input("fps", default=24, min=1, max=120),
                     io.Audio.Input("audio", optional=True,
                                    tooltip="Optional song or dialogue. Shown as the sound lane under the clips.")],
-            outputs=[io.String.Output("shot_list"), io.Int.Output("shot_count"), io.Float.Output("end_seconds")])
+            outputs=[io.String.Output("shot_list"), io.Int.Output("shot_count"), io.Float.Output("end_seconds"),
+                     io.Image.Output("images", is_output_list=True,
+                                     tooltip="Each shot's image, in timeline order (a blank 64x64 image where a clip has none). "
+                                             "A list: the next node runs once per shot."),
+                     io.String.Output("prompts", is_output_list=True, tooltip="Each shot's prompt, in timeline order."),
+                     io.Audio.Output("audio_clips", is_output_list=True,
+                                     tooltip="The stretch of the connected audio under each shot (silence if none is connected)."),
+                     io.Float.Output("start_seconds", is_output_list=True, tooltip="Each shot's start on the timeline."),
+                     io.Float.Output("duration_seconds", is_output_list=True, tooltip="Each shot's length.")])
 
     @classmethod
     def execute(cls, storyboard, mode, fps, audio=None):
         data = storyboard_shots(storyboard, mode, fps)
-        if not data["shots"]:
+        shots = data["shots"]
+        if not shots:
             raise ValueError("Apex Storyboard Editor: nothing to generate. Add image clips, or select clips when mode is 'selected'.")
         ui = {"apex_storyboard_audio": [audio_peaks(audio)]} if audio is not None else None
-        return io.NodeOutput(json.dumps(data, ensure_ascii=False), data["shot_count"], data["end_seconds"], ui=ui)
+        return io.NodeOutput(json.dumps(data, ensure_ascii=False), data["shot_count"], data["end_seconds"],
+                             [load_image(s["image"]) if s["image"] else blank_image() for s in shots],
+                             [s["prompt"] for s in shots],
+                             [audio_window(audio, s["start_seconds"], s["duration_seconds"]) for s in shots],
+                             [s["start_seconds"] for s in shots], [s["duration_seconds"] for s in shots], ui=ui)
 
 
 class ApexStoryboardShot(io.ComfyNode):
@@ -192,14 +198,14 @@ class ApexStoryboardShot(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="ApexStoryboardShot", display_name="Apex Storyboard Shot", category="Apex Artist/Video",
-            description="Read one storyboard shot by loop index: its image, prompt, timeline start, length, track, "
-                        "lip-sync flag and the stretch of audio the clip overlaps.",
+            description="Read one storyboard shot by loop index: its image, prompt, timeline start, length, track "
+                        "and the stretch of audio the clip overlaps.",
             inputs=[io.String.Input("shot_list", multiline=True), io.Int.Input("index", default=0, min=0, max=2**31-1),
                     io.Audio.Input("audio", optional=True,
                                    tooltip="The same audio as the editor. The audio output is the part under this clip.")],
             outputs=[io.Image.Output("image"), io.Boolean.Output("has_image"),
                      io.Float.Output("start_seconds"), io.Float.Output("duration_seconds"), io.Int.Output("frames"),
-                     io.Int.Output("track"), io.Boolean.Output("lip_sync"), io.String.Output("prompt"),
+                     io.Int.Output("track"), io.String.Output("prompt"),
                      io.Boolean.Output("is_last"), io.Audio.Output("audio")])
 
     @classmethod
@@ -207,5 +213,5 @@ class ApexStoryboardShot(io.ComfyNode):
         shot, last = storyboard_shot(shot_list, index)
         image = load_image(shot["image"]) if shot["image"] else blank_image()
         return io.NodeOutput(image, bool(shot["image"]), shot["start_seconds"], shot["duration_seconds"], shot["frames"],
-                             shot["track"], shot["role"] == "singing", shot["prompt"], last,
+                             shot["track"], shot["prompt"], last,
                              audio_window(audio, shot["start_seconds"], shot["duration_seconds"]))

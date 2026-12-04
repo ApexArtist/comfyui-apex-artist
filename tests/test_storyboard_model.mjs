@@ -13,15 +13,14 @@ test("parses bad data as an empty three-track board", () => {
     assert.equal(board.clips.length, 1);
 });
 
-test("adds 3-second clips after the track end with the track's default role", () => {
+test("adds 3-second clips after the track end, with no model-specific role", () => {
     const board = m.emptyBoard();
     const a = m.addClip(board, { track: 1, image: "storyboard/a.png" });
     const b = m.addClip(board, { track: 1 });
     const c = m.addClip(board, { track: 4, start: 1 });
     assert.equal(a.duration, m.DEFAULT_SECONDS);
     assert.equal(b.start, 3);
-    assert.equal(a.role, "singing");
-    assert.equal(c.role, "cutaway");
+    assert.equal("role" in a, false);
     assert.equal(board.tracks, 4);
     assert.equal(m.boardEnd(board), 6);
     assert.deepEqual(m.orderedClips(board).map(x => x.id), [a.id, c.id, b.id]);
@@ -73,4 +72,15 @@ test("computes normalised peaks over a trimmed window", () => {
     const part = m.computePeaks([left, right], 100, { start: 1, duration: 2, perSecond: 1 });
     assert.equal(part.duration, 2);
     assert.deepEqual(part.peaks, [1, 0]);
+});
+
+test("the preview shows the top-track clip under the playhead", () => {
+    const board = { tracks: 3, clips: [
+        { id: "a", track: 1, start: 0, duration: 6 },
+        { id: "b", track: 3, start: 2, duration: 2 },
+    ] };
+    assert.equal(m.clipAt(board, 1).id, "a");
+    assert.equal(m.clipAt(board, 2).id, "b");
+    assert.equal(m.clipAt(board, 4).id, "a");
+    assert.equal(m.clipAt(board, 6), null);
 });
