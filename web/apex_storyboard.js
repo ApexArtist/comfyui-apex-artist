@@ -774,20 +774,23 @@ function storyboardNodes() {
 }
 
 // Clip marks come from ComfyUI's history, which every tab can read: queue events only reach the tab that queued.
-let syncing = null;
+let syncing = null, again = false;
 function syncStoryboards() {
-    if (syncing || !storyboardNodes().length) return syncing;
+    if (syncing) { again = true; return syncing; }  // read again afterwards: the read in flight may predate the newest run
+    if (!storyboardNodes().length) return null;
     syncing = (async () => {
-        try {
-            const response = await api.fetchApi("/history?max_items=64");
-            if (!response.ok) return;
-            const history = await response.json();
-            storyboardNodes().forEach(node => node._apexStoryboard.syncFromHistory(history));
-        } catch (error) {
-            console.warn("Apex Storyboard: could not read the queue history", error);
-        } finally {
-            syncing = null;
-        }
+        do {
+            again = false;
+            try {
+                const response = await api.fetchApi("/history?max_items=64");
+                if (!response.ok) continue;
+                const history = await response.json();
+                storyboardNodes().forEach(node => node._apexStoryboard.syncFromHistory(history));
+            } catch (error) {
+                console.warn("Apex Storyboard: could not read the queue history", error);
+            }
+        } while (again);
+        syncing = null;
     })();
     return syncing;
 }

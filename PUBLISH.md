@@ -1,8 +1,8 @@
 # Publishing Apex Artist
 
-## Release 2.6.6
+## Release 2.7.0
 
-**2.6.6 — 2026-11-23.** Sequential music-video planning, per-shot cutaway direction, a RAM-pressure cache fix, and Apex Compare. No shared workflow or personal media is included. See CHANGELOG.md for validation scope. Confirm the GitHub Action and Registry status separately from the source push.
+**2.7.0 — 2026-12-05.** Apex Storyboard Editor and Apex Storyboard Shot, green/yellow render marks synced from queue history, and Timeline Editor in-place clip replacement. No shared workflow or personal media is included. See CHANGELOG.md for validation scope. Confirm the GitHub Action and Registry status separately from the source push.
 
 A push to `main` that changes `pyproject.toml` triggers `.github/workflows/publish_action.yml` and publishes to the ComfyUI registry. Treat the release push as publication and obtain owner approval for each release.
 
@@ -22,10 +22,10 @@ A push to `main` that changes `pyproject.toml` triggers `.github/workflows/publi
 After approval, commit the reviewed changes with a short, direct message, for example:
 
 ```sh
-git commit -m "Release Apex Artist 2.6.6"
-git tag -a v2.6.6 -m "Release Apex Artist 2.6.6"
+git commit -m "Release Apex Artist 2.7.0"
+git tag -a v2.7.0 -m "Release Apex Artist 2.7.0"
 git push origin main
-git push origin v2.6.6
+git push origin v2.7.0
 ```
 
 Inspect the current branch and remote state before pushing. Push only the intended release tag. Do not force-push, replace an existing release tag or rebase unrelated work to bypass a rejection; inspect the cause first.

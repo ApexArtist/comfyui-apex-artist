@@ -69,13 +69,16 @@ export function renderedFromHistory(board, history, nodeId) {
     if (!runs.length) return null;
     runs.sort((a, b) => a.at - b.at);
     const done = new Set();
+    let last = null;
     for (const run of runs) {
         const was = new Map(run.used.clips.map(clip => [clip.id, clipLook(clip)]));
         for (const clip of board.clips) {
-            if (run.ids.includes(clip.id) && was.get(clip.id) === clipLook(clip)) done.add(clip.id);
+            if (run.ids.includes(clip.id) && was.get(clip.id) === clipLook(clip)) { done.add(clip.id); last = run; }
         }
     }
-    const last = runs[runs.length - 1];
+    // Runs of another board (a workflow whose editor has the same node id) match no clip: leave this board
+    // untouched so opening a workflow doesn't mark it as edited.
+    if (!last) return null;
     return { ids: [...done], rendered: { prompt_id: last.promptId, at: last.at } };
 }
 

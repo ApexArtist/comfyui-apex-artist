@@ -99,4 +99,7 @@ test("marks clips rendered from the queue history, from any tab", () => {
     // Subgraph execution ids match by the last part; the board keeps and saves the mark.
     assert.deepEqual(m.renderedFromHistory(board, { p2: run(150, ["c"], "success", "40:7") }, 7).ids, ["c"]);
     assert.deepEqual(JSON.parse(m.serializeBoard(m.parseBoard(m.serializeBoard(board)))).rendered, { prompt_id: "p1", at: 100 });
+    // A newer run of another board with the same node id matches no clip: the board is left alone.
+    const elsewhere = { ...run(400, ["a"]), prompt: [1, "p", { 7: { inputs: { storyboard: JSON.stringify({ clips: [clip("a", "other")] }) } } }] };
+    assert.equal(m.renderedFromHistory(board, { p4: elsewhere }, 7), null);
 });

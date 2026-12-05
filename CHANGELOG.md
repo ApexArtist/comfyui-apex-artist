@@ -2,15 +2,22 @@
 
 ## Unreleased local development
 
+## 2.7.0 - 2026-12-05
+
 - Apex Timeline Editor opens the project named by a linked Project name box (through reroutes and primitive string nodes) on load, Reload and when the box changes, instead of the stale stored name.
 - New Apex Storyboard Editor: a multitrack board of image clips (drop images, 3 s default, drag edges to set 0.25-15 s, snap, zoom, select). A prompt panel gives the selected clip the prompt sent to the video model, and a sound lane shows the linked audio with the selected clip's part highlighted and playable (Space). Each clip's track, start and length become one shot; mode `selected` regenerates only the selected clips. Engine-neutral: music videos, cinematics, any loop.
 - Apex Storyboard Editor is model-neutral: no lip-sync role on clips (old boards still load; the field is ignored). New list outputs `images`, `prompts`, `audio_clips`, `start_seconds` and `duration_seconds` give every shot to any model without a loop. A playhead with Play/Pause (Space), Home/End, ruler scrubbing and a preview monitor plays the board with its audio.
 - Apex Storyboard Editor has no input sockets: import or drop the song into the editor (+ Audio). The song is a clip on the sound lane: drag to move it, drag its edges to trim, right-click to replace or remove. A new `audio` output gives the song on board time (e.g. for the Timeline Editor). Apex Storyboard Shot reads the song from the shot list, so it has no audio input, and its `shot_list` is a socket instead of a text box.
 - Apex Storyboard Editor marks render state on each clip: green = render next queue (new, edited, moved or resized clips, or marked with the dot, R or the menu), yellow = rendered (set automatically when the queue succeeds). Mode is now `green` (default, renders only green clips) or `all`. Selection shows as a white outline.
-- Apex Storyboard Editor reads ComfyUI's queue history to turn clips yellow, so a queue from any browser tab, or one that finished while the workflow was closed, marks the clips it rendered unchanged. The board remembers the last queue it took in, so a clip marked green again by hand stays green.
+- Apex Storyboard Editor reads ComfyUI's queue history to turn clips yellow, so a queue from any browser tab, or one that finished while the workflow was closed, marks the clips it rendered unchanged. The board remembers the last queue it took in, so a clip marked green again by hand stays green. A run of another workflow whose editor has the same node id no longer marks the board as edited, and a queue that finishes while the history is being read is picked up by a second read.
 - Apex Storyboard Editor lanes run from the highest track at the top down to V1, matching the Timeline Editor.
 - Apex Timeline Editor: a clip placed exactly where another starts on the same track replaces it, and the old take goes to the bin, so re-rendering storyboard clips swaps them in place.
 - New Apex Storyboard Shot: reads one storyboard shot by loop index (image, prompt, start and length in seconds, frames, track, is_last, and the clip's stretch of the audio) to feed generation and the Timeline Editor's placement_start.
+
+### Validation
+
+- Passed 136 Python and 22 frontend tests, syntax checks for all 19 frontend modules, preset synchronization and aligned five-file versions.
+- Live check: a 40-second, nine-clip storyboard music video (Minimax H3 Music Video workflow) rendered end to end in ComfyUI 0.46.0, and the Timeline Editor placed every clip at its storyboard start and track. Clean Manager installation and other GPUs or core versions were not tested.
 
 ## 2.6.6 - 2026-11-23
 

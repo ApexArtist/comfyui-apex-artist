@@ -149,7 +149,7 @@ The HDRI viewer uses source panorama metadata for its interactive preview. Conne
 
 ## Development and release
 
-Version **2.6.6** adds sequential music-video planning, per-shot cutaway direction, and Apex Compare. See [CHANGELOG.md](CHANGELOG.md) for changes and validation limits, [PUBLISH.md](PUBLISH.md) for release steps, and [system patterns](memory-bank/systemPatterns.md) for architecture.
+Version **2.7.0** adds Apex Storyboard Editor and Apex Storyboard Shot (a multitrack board with green/yellow render marks and its own song lane) and in-place clip replacement in the Timeline Editor. See [CHANGELOG.md](CHANGELOG.md) for changes and validation limits, [PUBLISH.md](PUBLISH.md) for release steps, and [system patterns](memory-bank/systemPatterns.md) for architecture.
 
 Run the portable CPU regressions with the ComfyUI Python environment:
 
