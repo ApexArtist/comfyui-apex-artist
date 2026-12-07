@@ -2,6 +2,19 @@
 
 ## Unreleased local development
 
+## 2.8.0 - 2026-12-07
+
+- Storyboard Editor: music-video templates (Performance, Story, Alternating, Fast cuts) that lay the board out over the song and rearrange live as settings change; pictures and prompts keep their order, manual edits switch to Custom, and Undo (Ctrl+Z) reverses a layout change. Rendered clips that a layout would move ask first.
+- Storyboard Editor: clip length range with seeded Random and 🎲 reroll; new clips use it (3 s by default, as before). Cut on beat (on by default) with tempo detected from the song or typed as BPM; lengths snap to fps.
+- Storyboard Editor: optional per-track image sockets (`images_V1`..., three by default, growing like the Timeline Editor's tracks; lazy) and a Get images button that runs only those branches (ComfyUI partial execution), saves the pictures to `input/storyboard/` and puts each socket's pictures on its track. Fill empty (default) skips pictures already on the board; Replace swaps only pictures that came from that socket. The editor is now an output node so it can run alone; widgets and outputs are unchanged.
+- Storyboard Editor: empty slots made by a template are skipped when rendering until they get a picture or a prompt.
+- Storyboard clips turn yellow as soon as the Timeline Editor saves them, instead of when the whole queue finishes. A stopped or failed queue keeps the clips that were already saved yellow. The Timeline reports each clip it places at a requested time (`apex_timeline_placed` UI output); workflows without a Timeline Editor still mark clips when the queue succeeds.
+
+### Validation
+
+- Passed 143 Python and 31 frontend tests, syntax checks for all 19 frontend modules, preset synchronization and aligned five-file versions.
+- Live checks in ComfyUI 0.46.0 (Minimax H3 Music Video workflow): templates, length range, Random/reroll, Cut on beat (detected 131 BPM), typed BPM and Undo in the editor; Get images filled V1 and V2 from per-track sockets, skipped pictures already on the board and replaced on V2; a two-clip render turned the first clip yellow while the queue was still running and ended in success. Clean Manager installation and other GPUs or core versions were not tested.
+
 ## 2.7.0 - 2026-12-05
 
 - Apex Timeline Editor opens the project named by a linked Project name box (through reroutes and primitive string nodes) on load, Reload and when the box changes, instead of the stale stored name.

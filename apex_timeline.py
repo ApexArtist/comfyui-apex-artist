@@ -997,6 +997,7 @@ class ApexTimelineEditor(io.ComfyNode):
         node_id = graph.get_display_node_id(unique_id) if graph is not None else unique_id
         store = get_timeline_store()
         project_id = store.project_id(project_name, node_id)
+        placed = []  # clips saved at a requested time: lets a storyboard mark them rendered right away
         with store.project_lock(project_id):
             project = store.load(project_id, project_name, mode, target_duration)
             if capture_policy != "Read Saved":
@@ -1020,6 +1021,8 @@ class ApexTimelineEditor(io.ComfyNode):
                         clip, status = store.capture_video(project, track_index, video, capture_policy,
                                                            target_duration, overflow, placement_start, capture_clip_audio, placement_offset)
                         changed = changed or clip is not None or status in ("bin", "full")
+                        if clip is not None and placement_start >= 0:
+                            placed.append({"track": track_index, "start": round(placement_start, 3)})
                 if changed:
                     project = store.save(project)
         summary = project_summary(project)
@@ -1034,7 +1037,10 @@ class ApexTimelineEditor(io.ComfyNode):
         video, images, audio_out, fps = timeline_media(project, store, connected)
         if capture_policy != "Read Saved":
             release_captured_loop_outputs(graph, cls.hidden.execution_list, unique_id)
-        return io.NodeOutput(video, images, audio_out, fps, summary, summary["duration"], summary["clip_count"])
+        outputs = (video, images, audio_out, fps, summary, summary["duration"], summary["clip_count"])
+        if placed:
+            return io.NodeOutput(*outputs, ui={"apex_timeline_placed": placed})
+        return io.NodeOutput(*outputs)
 
 
 def composite_spans(project: dict, base_index: int) -> list:

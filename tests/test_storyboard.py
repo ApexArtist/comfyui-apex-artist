@@ -126,7 +126,8 @@ class StoryboardEditorOutputTests(unittest.TestCase):
         self.assertIs(song, audio)
         self.assertEqual(out.ui["apex_storyboard_rendering"], ["a", "b"])
         self.assertEqual(sb.ApexStoryboardEditor.execute(board({"id": "a", "duration": 2}), "all", 24).args[8]["waveform"].shape[-1], 88200)
-        self.assertEqual(sb.ApexStoryboardEditor.define_schema().inputs.__len__(), 3)
+        # The widgets keep their order; the optional images socket comes after them.
+        self.assertEqual([i.id for i in sb.ApexStoryboardEditor.define_schema().inputs], ["storyboard", "mode", "fps", "images"])
         self.assertEqual([i.id for i in sb.ApexStoryboardShot.define_schema().inputs], ["shot_list", "index"])
         self.assertEqual((count, end), (2, 5.0))
         self.assertEqual(prompts, ["close-up", "wide beach"])
@@ -141,6 +142,78 @@ class StoryboardEditorOutputTests(unittest.TestCase):
         names = [o.id for o in sb.ApexStoryboardShot.define_schema().outputs]
         self.assertEqual(names, ["image", "has_image", "start_seconds", "duration_seconds", "frames", "track",
                                  "prompt", "is_last", "audio"])
+
+
+class TemplateSlotTests(unittest.TestCase):
+    def test_empty_template_slots_are_not_rendered_until_filled(self):
+        data = sb.storyboard_shots(board(
+            {"id": "a", "track": 1, "start": 0, "duration": 3, "image": "storyboard/a.png"},
+            {"id": "slot", "track": 2, "start": 3, "duration": 3, "auto": True},
+            {"id": "typed", "track": 2, "start": 6, "duration": 3, "auto": True, "prompt": "a beach"},
+            {"id": "empty", "track": 2, "start": 9, "duration": 3}), "all")
+        self.assertEqual([s["id"] for s in data["shots"]], ["a", "typed", "empty"])
+
+
+class GetImagesTests(unittest.TestCase):
+    def test_per_track_image_sockets_grow_from_three_and_are_lazy(self):
+        schema = sb.ApexStoryboardEditor.define_schema()
+        images = schema.inputs[3]
+        self.assertTrue(images.optional)
+        self.assertEqual(images.template.min, 3)
+        self.assertEqual(images.template.names[:3], ["images_V1", "images_V2", "images_V3"])
+        self.assertTrue(images.template.input.lazy)
+        self.assertTrue(schema.is_output_node)
+        self.assertEqual([sb.socket_track(n) for n in ("images_V1", "images_V12", "images_X", "images_V99")], [1, 12, None, None])
+
+    def test_only_the_get_images_run_asks_for_the_images(self):
+        fetch = json.dumps({"version": 1, "clips": [], "fetch": True})
+        self.assertTrue(sb.is_fetch(fetch))
+        for text in (board(), "", "not json", json.dumps({"fetch": "yes"})):
+            self.assertFalse(sb.is_fetch(text))
+        sockets = {"images_V1": (None, "images.images_V1"), "images_V3": (None, "images.images_V3")}
+        self.assertEqual(sb.ApexStoryboardEditor.check_lazy_status(fetch, "green", 24, sockets),
+                         ["images.images_V1", "images.images_V3"])
+        self.assertEqual(sb.ApexStoryboardEditor.check_lazy_status(fetch, "green", 24, ({}, "images")), [])
+        self.assertEqual(sb.ApexStoryboardEditor.check_lazy_status(board({"id": "a"}), "green", 24, sockets), [])
+
+    def test_get_images_saves_each_picture_once_and_renders_nothing(self):
+        import torch
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = types.SimpleNamespace(get_input_directory=lambda: tmp)
+            red, blue = torch.zeros((1, 8, 8, 3)), torch.zeros((1, 8, 8, 3))
+            red[..., 0] = 1.0
+            blue[..., 2] = 1.0
+            batch = torch.cat([red, blue, red])
+            text = json.dumps({"version": 1, "clips": [], "fetch": True})
+            with mock.patch.dict(sys.modules, {"folder_paths": fake}):
+                out = sb.ApexStoryboardEditor.execute(text, "green", 24, images={"images_V2": batch, "images_V1": red, "images_V3": None})
+                again = sb.save_incoming_images(red)
+            per_track = out.ui["apex_storyboard_images"]
+            self.assertEqual([item["track"] for item in per_track], [1, 2])
+            self.assertEqual(per_track[0]["names"], again)
+            names = per_track[1]["names"]
+            self.assertEqual(len(names), 3)
+            self.assertEqual(names[0], names[2])
+            self.assertNotEqual(names[0], names[1])
+            self.assertEqual(again, names[:1])
+            self.assertTrue(all(n.startswith("storyboard/sbin-") and n.endswith(".png") for n in names))
+            self.assertEqual(sorted(p.name for p in pathlib.Path(tmp, "storyboard").iterdir()),
+                             sorted({n.split("/")[1] for n in names}))
+            self.assertNotIn("apex_storyboard_rendering", out.ui)  # a Get images run never marks clips rendered
+            self.assertEqual(out.args[1], 0)
+            self.assertEqual(json.loads(out.args[0])["shots"], [])
+
+
+class QueuedAloneTests(unittest.TestCase):
+    def test_refuses_to_mark_clips_when_nothing_downstream_runs(self):
+        text = board({"id": "a", "track": 1, "start": 0, "duration": 2})
+        alone = types.SimpleNamespace(unique_id="7", execution_list=types.SimpleNamespace(blocking={"7": {}}))
+        fed = types.SimpleNamespace(unique_id="7", execution_list=types.SimpleNamespace(blocking={"7": {"9": {0: True}}}))
+        with mock.patch.object(sb.ApexStoryboardEditor, "hidden", alone, create=True), self.assertRaises(ValueError):
+            sb.ApexStoryboardEditor.execute(text, "all", 24)
+        with mock.patch.object(sb.ApexStoryboardEditor, "hidden", fed, create=True):
+            self.assertEqual(sb.ApexStoryboardEditor.execute(text, "all", 24).ui["apex_storyboard_rendering"], ["a"])
+        self.assertTrue(sb.feeds_this_queue(None))
 
 
 class StoryboardImageTests(unittest.TestCase):

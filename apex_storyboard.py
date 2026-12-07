@@ -2,7 +2,9 @@
 
 Each clip holds one image (or none), a prompt, a track, a start and a length in seconds. The board can also hold
 one song clip (a file in the input folder, imported in the editor, moved and trimmed on the sound lane). The editor stores the board as
-JSON in its own widget, so it travels with the workflow; it has no input sockets. Nothing in it is tied to one video model: the
+JSON in its own widget, so it travels with the workflow. Its optional per-track image sockets (images_V1, images_V2, ...,
+growing as they are connected) are read only by the editor's "Get images" button, which runs just those branches and
+puts each socket's pictures on its track. Nothing in it is tied to one video model: the
 editor outputs every shot's image, prompt and audio as lists (downstream nodes run once per shot), plus a shot
 list that Apex Storyboard Shot reads one shot at a time inside a loop.
 """
@@ -66,6 +68,8 @@ def storyboard_shots(text, mode="green", fps=24):
         prompt = clip.get("prompt") or ""
         if not isinstance(prompt, str):
             raise ValueError(f"Apex Storyboard: clip {number} prompt must be text.")
+        if clip.get("auto") is True and not image and not prompt.strip():
+            continue  # an empty slot a template made: nothing to render until it gets a picture or a prompt
         shots.append({"id": clip_id, "track": track, "start_frame": start_frame, "frames": frames,
                       "start_seconds": start_frame / fps, "duration_seconds": frames / fps, "image": image,
                       "prompt": prompt, "render": clip.get("render", True) is not False})
@@ -176,6 +180,70 @@ def audio_window(audio, start_seconds, duration_seconds):
     return {**audio, "waveform": piece.clone()}
 
 
+INCOMING_FOLDER = "storyboard"
+
+
+def is_fetch(storyboard):
+    """True for the editor's "Get images" run: it only takes in the images input and renders nothing."""
+    try:
+        board = json.loads(storyboard) if str(storyboard or "").strip() else {}
+    except (TypeError, ValueError):
+        return False
+    return isinstance(board, dict) and board.get("fetch") is True
+
+
+def save_incoming_images(images):
+    """Save an IMAGE batch into input/storyboard as PNG files named by their content (the same picture is saved
+    once) and return the names the board uses, in batch order."""
+    import hashlib
+    import numpy as np
+    import folder_paths
+    from PIL import Image
+    folder = Path(folder_paths.get_input_directory()) / INCOMING_FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    names = []
+    for picture in images if images is not None else []:
+        array = (picture.detach().cpu().float().clamp(0, 1).numpy() * 255.0).round().astype(np.uint8)
+        if array.ndim == 3 and array.shape[-1] == 1:
+            array = array[..., 0]
+        digest = hashlib.sha1(array.tobytes() + str(array.shape).encode()).hexdigest()[:16]
+        name = f"sbin-{digest}.png"
+        path = folder / name
+        if not path.exists():
+            temp = path.with_suffix(".tmp")
+            Image.fromarray(array).save(temp, format="PNG")
+            temp.replace(path)
+        names.append(f"{INCOMING_FOLDER}/{name}")
+    return names
+
+
+def feeds_this_queue(hidden):
+    """True when some node waiting in this queue reads the editor's outputs (the normal case). False when the editor
+    was queued on its own. Unknown (no execution list) counts as True."""
+    execution_list = getattr(hidden, "execution_list", None)
+    unique_id = getattr(hidden, "unique_id", None)
+    blocking = getattr(execution_list, "blocking", None)
+    if not isinstance(blocking, dict) or unique_id is None:
+        return True
+    return bool(blocking.get(str(unique_id)) or blocking.get(unique_id))
+
+
+def socket_track(name):
+    """Track number of a per-track image socket: images_V2 -> 2."""
+    tail = str(name).rsplit("V", 1)[-1]
+    return int(tail) if tail.isdigit() and 1 <= int(tail) <= MAX_TRACKS else None
+
+
+def incoming_by_track(images):
+    """Save the pictures of each connected track socket: [{"track": 2, "names": [...]}, ...] in track order."""
+    found = []
+    for name, batch in (images or {}).items() if isinstance(images, dict) else []:
+        track = socket_track(name)
+        if track is not None and batch is not None:
+            found.append({"track": track, "names": save_incoming_images(batch)})
+    return sorted(found, key=lambda item: item["track"])
+
+
 def blank_image():
     import torch
     return torch.zeros((1, 64, 64, 3), dtype=torch.float32)
@@ -187,15 +255,22 @@ class ApexStoryboardEditor(io.ComfyNode):
         return io.Schema(
             node_id="ApexStoryboardEditor", display_name="Apex Storyboard Editor", category="Apex Artist/Video",
             description="Arrange image clips with prompts on tracks over a song; each clip becomes one shot. Import or drop "
-                        "images and the song straight into the editor (no input sockets). Works with any model: images, "
-                        "prompts and audio_clips are per-shot lists (the next node runs once per shot), or connect "
-                        "shot_list to Apex Storyboard Shot inside a loop.",
+                        "images and the song straight into the editor, or connect images and press Get images. Works with "
+                        "any model: images, prompts and audio_clips are per-shot lists (the next node runs once per shot), "
+                        "or connect shot_list to Apex Storyboard Shot inside a loop.",
             inputs=[io.String.Input("storyboard", multiline=True, default='{"version": 1, "clips": []}',
                                     tooltip="Managed by the editor. Holds tracks, clips, images and selection."),
                     io.Combo.Input("mode", options=list(MODES), default="green",
                                    tooltip="green: render only clips marked green (new or marked for render); they turn yellow "
                                            "when the queue finishes. all: render every clip."),
-                    io.Int.Input("fps", default=24, min=1, max=120)],
+                    io.Int.Input("fps", default=24, min=1, max=120),
+                    io.Autogrow.Input("images", optional=True, template=io.Autogrow.TemplateNames(
+                        io.Image.Input("image", optional=True, lazy=True,
+                                       tooltip="Pictures for this track. Only the editor's Get images button reads them "
+                                               "(it runs just this branch); normal renders never run it."),
+                        names=[f"images_V{track}" for track in range(1, MAX_TRACKS + 1)], min=3))],
+            hidden=[io.Hidden.unique_id, io.Hidden.execution_list],
+            is_output_node=True,
             outputs=[io.String.Output("shot_list"), io.Int.Output("shot_count"), io.Float.Output("end_seconds"),
                      io.Image.Output("images", is_output_list=True,
                                      tooltip="Each shot's image, in timeline order (a blank 64x64 image where a clip has none). "
@@ -209,7 +284,31 @@ class ApexStoryboardEditor(io.ComfyNode):
                                                       "Silent when the board has no song.")])
 
     @classmethod
-    def execute(cls, storyboard, mode, fps):
+    def check_lazy_status(cls, storyboard, mode, fps, images=None):
+        if not is_fetch(storyboard):
+            return []
+        # Lazy check values arrive as (value, input key); ask for every connected track socket not yet evaluated.
+        sockets = images[0] if isinstance(images, tuple) else images
+        needed = []
+        for name, entry in (sockets or {}).items() if isinstance(sockets, dict) else []:
+            value, key = entry if isinstance(entry, tuple) and len(entry) == 2 else (entry, f"images.{name}")
+            if value is None:
+                needed.append(key)
+        return needed
+
+    @classmethod
+    def execute(cls, storyboard, mode, fps, images=None):
+        if is_fetch(storyboard):
+            # Get images: save each track socket's pictures and render nothing (no shots, so no clip turns yellow).
+            names = incoming_by_track(images)
+            empty = {"version": 1, "fps": fps, "mode": mode, "shot_count": 0, "board_shot_count": 0,
+                     "end_seconds": 0.0, "audio": None, "shots": []}
+            return io.NodeOutput(json.dumps(empty), 0, 0.0, [], [], [], [], [], audio_window(None, 0, 1 / fps),
+                                 ui={"apex_storyboard_images": names})
+        if not feeds_this_queue(getattr(cls, "hidden", None)):
+            # Queued on its own (e.g. "run selected output node"): nothing would render, so mark nothing rendered.
+            raise ValueError("Apex Storyboard Editor: nothing connected to it runs in this queue. Queue the whole workflow "
+                             "to render, or press Get images to take in pictures.")
         data = storyboard_shots(storyboard, mode, fps)
         audio = load_board_audio(data["audio"])
         shots = data["shots"]

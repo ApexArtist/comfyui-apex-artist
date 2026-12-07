@@ -2,7 +2,7 @@ id: comfyui-apex-artist
 publisher_id: apex
 name: "Apex Artist Professional VFX Tools"
 description: "Professional VFX and post-production nodes for ComfyUI - Advanced image processing, film grading, layer blending, and cinematic effects for creators and studios"
-version: "2.7.0"
+version: "2.8.0"
 license: "MIT"
 repository: "https://github.com/ApexArtist/comfyui-apex-artist"
 homepage: "https://github.com/ApexArtist/comfyui-apex-artist"
@@ -111,7 +111,7 @@ nodes:
     category: "Apex Artist/Video"
   - id: "ApexStoryboardEditor"
     display_name: "Apex Storyboard Editor"
-    description: "Multitrack image storyboard with per-clip prompts, its own song on a draggable, trimmable sound lane and a playhead preview; no input sockets; outputs each shot's image, prompt and audio as lists for any model, the song, and a shot list."
+    description: "Multitrack image storyboard with per-clip prompts, its own song on a draggable, trimmable sound lane and a playhead preview; music-video templates, clip lengths and cuts on the beat; optional per-track image sockets (images_V1, images_V2, ...) read by its Get images button; outputs each shot's image, prompt and audio as lists for any model, the song, and a shot list."
     category: "Apex Artist/Video"
   - id: "ApexStoryboardShot"
     display_name: "Apex Storyboard Shot"

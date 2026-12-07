@@ -1,6 +1,7 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
-import { DEFAULT_SECONDS, MAX_TRACKS, MAX_SECONDS, addClip, boardEnd, clampDuration, clipAt, computePeaks, renderedFromHistory,
+import { DEFAULT_SECONDS, MAX_TRACKS, MAX_SECONDS, MIN_SECONDS, TEMPLATES, addClip, applyIncomingImages, arrangeBoard, boardEnd,
+    clampDuration, clipAt, computePeaks, detectTempo, movedRenderedCount, nthLength, parseLayout, placedClipIds, renderedFromHistory,
     emptyBoard, imageUrlParts, newId, orderedClips, overlapping, parseBoard, round, serializeBoard, snapTime, songSpan,
     trackEnd } from "./apex_storyboard_model.js";
 
@@ -61,7 +62,12 @@ const STYLE = `
 .apex-sb-inspect textarea:disabled{opacity:.5}
 .apex-sb-head.audio{height:${AUDIO}px;border-top:1px solid #2c313c;border-bottom:0}
 .apex-sb-audio{position:relative;height:${AUDIO}px;background:#12151b;border-top:1px solid #2c313c}
-.apex-sb-audio canvas{position:sticky;left:0;display:block}`;
+.apex-sb-audio canvas{position:sticky;left:0;display:block}
+.apex-sb-layout{padding:3px 4px;background:#1c1f26;border:1px solid #2c313c;border-radius:4px}
+.apex-sb-layout label{display:flex;align-items:center;gap:4px;color:#9aa3b5}
+.apex-sb-layout select,.apex-sb-layout input[type=number]{background:#12141a;color:#e6e9f0;border:1px solid #3a4150;border-radius:4px;padding:2px 4px;font:12px system-ui,sans-serif}
+.apex-sb-layout input[type=number]{width:52px}.apex-sb-layout input:disabled,.apex-sb-layout button:disabled{opacity:.45;cursor:default}
+.apex-sb-sep{width:1px;align-self:stretch;background:#3a4150;margin:0 4px}`;
 
 function el(tag, props = {}, children = []) {
     const node = document.createElement(tag);
@@ -115,6 +121,8 @@ function makeEditor(node) {
     let sound = { key: null, peaks: [], perSecond: 40, buffer: null, fileSeconds: 0, label: "No song" };
     let songSelected = false;
     let playing = null, playhead = Math.max(0, Number(node.properties?.apexStoryboardPlayhead) || 0);
+    const undoStack = [];
+    let notice = "", noticeTimer = null, yellowOk = false, arrangeOnTempo = false;
 
     const root = el("section", { className: "apex-sb", tabIndex: -1 });
     const status = el("span", { className: "apex-sb-status" });
@@ -126,7 +134,7 @@ function makeEditor(node) {
     const bar = el("div", { className: "apex-sb-bar" }, [
         el("button", { textContent: "⏮", title: "Playhead to the start (Home)", onclick: () => seek(0) }),
         playButton, timeLabel,
-        el("button", { textContent: "+ Images", title: "Add images as 3-second clips", onclick: () => fileInput.click() }),
+        el("button", { textContent: "+ Images", title: "Add images as clips (length from the Length settings)", onclick: () => fileInput.click() }),
         el("button", { textContent: "+ Audio", title: "Import the song or sound (or drop an audio file on the board)", onclick: () => audioInput.click() }),
         el("button", { textContent: "+ Track", onclick: () => { if (board.tracks < MAX_TRACKS) { board.tracks += 1; commit(); } } }),
         el("button", { textContent: "Select all", onclick: () => { board.clips.forEach(c => { c.selected = true; }); commit(); } }),
@@ -137,6 +145,31 @@ function makeEditor(node) {
         snapButton,
         el("span", { className: "apex-sb-hint", textContent: "Drop images on a track · drag edges to set seconds · click the ruler to move the playhead · Ctrl+wheel zoom" }),
         status, fileInput, audioInput]);
+    // Layout row: template, clip lengths, cuts on the beat, undo, and Get images from the images input.
+    const templateSelect = el("select", { title: "Lay the board out as a music video. It rearranges live as you change the settings; your pictures and prompts stay in order." });
+    const minInput = el("input", { type: "number", min: MIN_SECONDS, max: MAX_SECONDS, step: 0.25, title: "Shortest clip (seconds)" });
+    const maxInput = el("input", { type: "number", min: MIN_SECONDS, max: MAX_SECONDS, step: 0.25, title: "Longest clip (seconds)" });
+    const randomBox = el("input", { type: "checkbox", title: "Give each clip a different length between min and max" });
+    const rerollButton = el("button", { textContent: "🎲", title: "New random lengths" });
+    const beatBox = el("input", { type: "checkbox", title: "Put cuts on the song's beat" });
+    const bpmInput = el("input", { type: "number", min: 30, max: 300, step: 0.1, title: "Song tempo in beats per minute (empty = detected from the song)" });
+    const detectButton = el("button", { textContent: "detect", title: "Detect the tempo from the song" });
+    const undoButton = el("button", { textContent: "↶ Undo", title: "Undo the last layout or Get images change (Ctrl+Z)" });
+    const getButton = el("button", { textContent: "⬇ Get images" });
+    const getMode = el("select", { title: "Fill empty: only clips without a picture get one; pictures already on the board are skipped. Replace: pictures that came from a track's socket are swapped for the new ones." },
+        [el("option", { value: "fill", textContent: "Fill empty" }), el("option", { value: "replace", textContent: "Replace" })]);
+    templateSelect.append(el("option", { value: "", textContent: "Template: none" }),
+        ...Object.entries(TEMPLATES).map(([value, t]) => el("option", { value, textContent: t.label })),
+        el("option", { value: "custom", textContent: "Custom (edited)", disabled: true }));
+    const layoutBar = el("div", { className: "apex-sb-bar apex-sb-layout" }, [
+        templateSelect, el("span", { className: "apex-sb-sep" }),
+        el("label", { title: "Clip length range for templates and new clips" }, ["Length", minInput, "–", maxInput, "s"]),
+        el("label", {}, [randomBox, "Random"]), rerollButton, el("span", { className: "apex-sb-sep" }),
+        el("label", {}, [beatBox, "Cut on beat"]), el("label", {}, ["BPM", bpmInput]), detectButton,
+        el("span", { className: "apex-sb-sep" }), undoButton, el("span", { className: "apex-sb-sep" }), getButton, getMode]);
+    for (const type of ["keydown", "keyup", "keypress", "wheel", "pointerdown", "copy", "paste", "cut"]) {
+        layoutBar.addEventListener(type, event => { if (event.target !== layoutBar) event.stopPropagation(); });
+    }
     const heads = el("div", { className: "apex-sb-heads" });
     const ruler = el("div", { className: "apex-sb-ruler" });
     const lanes = el("div");
@@ -155,7 +188,7 @@ function makeEditor(node) {
     const inspector = el("div", { className: "apex-sb-inspect" }, [monitor, meta, promptBox]);
     let monitorKey = null;
     let inspected = null;
-    root.append(bar, el("div", { className: "apex-sb-main" }, [heads, scroll]), inspector);
+    root.append(bar, layoutBar, el("div", { className: "apex-sb-main" }, [heads, scroll]), inspector);
 
     function renderInspector() {
         const chosen = board.clips.filter(c => c.selected);
@@ -228,8 +261,11 @@ function makeEditor(node) {
         const width = Math.max(60, end + 15, (song && Number.isFinite(song.end) ? song.end : 0) + 5) * pps;
         snapButton.classList.toggle("on", snapping);
         const selected = board.clips.filter(c => c.selected).length, green = board.clips.filter(isGreen).length;
-        const toRender = mode === "all" ? board.clips.length : green;
-        status.textContent = `${board.clips.length} clips · ${green} green · ${selected} selected · ends ${seconds(end)} · next queue renders ${toRender}${mode === "all" ? " (all)" : ""}`;
+        const slot = c => c.auto && !c.image && !(c.prompt || "").trim();  // an empty template slot: skipped when rendering
+        const toRender = board.clips.filter(c => !slot(c) && (mode === "all" || isGreen(c))).length;
+        const empty = board.clips.filter(c => !c.image && !(c.prompt || "").trim()).length;
+        status.textContent = `${notice ? `${notice} · ` : ""}${board.clips.length} clips · ${green} green · ${selected} selected${empty ? ` · ${empty} empty` : ""} · ends ${seconds(end)} · next queue renders ${toRender}${mode === "all" ? " (all)" : ""}`;
+        syncControls();
 
         heads.replaceChildren(...Array.from({ length: board.tracks }, (_, i) => {
             const track = board.tracks - i, count = board.clips.filter(c => c.track === track).length;
@@ -266,6 +302,130 @@ function makeEditor(node) {
         playheadLine.style.height = `${RULER + board.tracks * LANE + AUDIO}px`;
         renderInspector();
         showTime(currentTime());
+    }
+
+    // Layout: templates, lengths, beat
+    function say(text) {
+        notice = text;
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => { notice = ""; if (!destroyed) render(); }, 8000);
+        render();
+    }
+
+    function fps() {
+        return Number(node.widgets?.find(widget => widget.name === "fps")?.value) || 24;
+    }
+
+    function songEnd() {
+        const song = span();
+        return song && Number.isFinite(song.end) ? song.end : 0;
+    }
+
+    // The layout with the tempo filled in: the typed BPM, otherwise the one detected from the song.
+    function effectiveLayout() {
+        const layout = board.layout;
+        if (layout.bpm > 0 || !sound.tempo) return layout;
+        return { ...layout, bpm: sound.tempo.bpm, phase: sound.tempo.phase };
+    }
+
+    function imagesLinked() {
+        return (node.inputs || []).some(input => /images_V\d+$/.test(input.name || "") && input.link != null);
+    }
+
+    function syncControls() {
+        const layout = board.layout, focused = document.activeElement;
+        if (focused !== templateSelect) templateSelect.value = layout.template || "";
+        templateSelect.lastChild.hidden = layout.template !== "custom";
+        if (focused !== minInput) minInput.value = String(layout.min);
+        if (focused !== maxInput) maxInput.value = String(layout.max);
+        randomBox.checked = layout.random;
+        rerollButton.disabled = !layout.random;
+        beatBox.checked = layout.beat;
+        bpmInput.disabled = detectButton.disabled = !layout.beat;
+        if (focused !== bpmInput) bpmInput.value = layout.bpm > 0 ? String(layout.bpm) : "";
+        bpmInput.placeholder = sound.tempo ? `auto ${sound.tempo.bpm}` : board.audio ? "…" : "no song";
+        undoButton.disabled = !undoStack.length;
+        const linked = imagesLinked();
+        getButton.disabled = !linked;
+        getButton.title = linked ? "Run only the nodes connected to the images_V sockets and put each socket's pictures on its track"
+            : "Connect a picture source (for example Load Image or an image generator) to an images_V socket first";
+        getMode.value = node.properties?.apexStoryboardGetMode === "replace" ? "replace" : "fill";
+    }
+
+    function remember() {
+        undoStack.push(serializeBoard(board));
+        if (undoStack.length > 30) undoStack.shift();
+    }
+
+    function undo() {
+        const previous = undoStack.pop();
+        if (!previous) return false;
+        board = parseBoard(previous);
+        say("Undone");
+        commit();
+        return true;
+    }
+
+    // A manual edit to the layout ends the live template: it shows as Custom and stops rearranging.
+    function markCustom() {
+        if (TEMPLATES[board.layout.template]) board.layout.template = "custom";
+    }
+
+    // Rearrange with the current template. Asks once before moving rendered (yellow) clips. False when cancelled.
+    function arrange() {
+        if (!TEMPLATES[board.layout.template]) { commit(); return true; }
+        const next = arrangeBoard(board, effectiveLayout(), { fps: fps(), songEnd: songEnd() });
+        const moved = movedRenderedCount(board.clips, next);
+        if (moved && !yellowOk) {
+            if (!window.confirm(`${moved} rendered (yellow) clip${moved === 1 ? "" : "s"} will move and turn green, so ${moved === 1 ? "it renders" : "they render"} again. Continue?`)) return false;
+            yellowOk = true;
+        }
+        remember();
+        board.clips = next;
+        board.tracks = Math.min(MAX_TRACKS, Math.max(board.tracks, ...next.map(c => c.track)));
+        commit();
+        return true;
+    }
+
+    // Change layout settings; rearranges live while a template is active, and undoes the change if cancelled.
+    function setLayout(change) {
+        const before = { ...board.layout };
+        board.layout = parseLayout({ ...board.layout, ...change });
+        if (!arrange()) { board.layout = before; render(); }
+    }
+
+    templateSelect.addEventListener("change", () => {
+        const value = templateSelect.value || null;
+        if (value === board.layout.template) return;
+        if (value && board.layout.template === "custom" && board.clips.length
+            && !window.confirm("Rearrange the board with this template? Your manual layout changes will be lost (Undo brings them back).")) {
+            render();
+            return;
+        }
+        yellowOk = false;
+        setLayout({ template: value });
+    });
+    minInput.addEventListener("change", () => setLayout({ min: Number(minInput.value), max: Math.max(Number(minInput.value), board.layout.max) }));
+    maxInput.addEventListener("change", () => setLayout({ max: Number(maxInput.value), min: Math.min(Number(maxInput.value), board.layout.min) }));
+    randomBox.addEventListener("change", () => setLayout({ random: randomBox.checked }));
+    rerollButton.addEventListener("click", () => setLayout({ seed: 1 + Math.floor(Math.random() * 2147483646) }));
+    beatBox.addEventListener("change", () => setLayout({ beat: beatBox.checked }));
+    bpmInput.addEventListener("change", () => setLayout(bpmInput.value === "" ? { bpm: 0, phase: 0 } : { bpm: Number(bpmInput.value), phase: board.layout.phase || sound.tempo?.phase || 0 }));
+    detectButton.addEventListener("click", () => {
+        if (!sound.tempo) { say(board.audio ? "No clear beat found in the song" : "Add a song first"); return; }
+        setLayout({ bpm: sound.tempo.bpm, phase: sound.tempo.phase });
+        say(`Tempo ${sound.tempo.bpm} BPM`);
+    });
+    undoButton.addEventListener("click", () => undo());
+    getMode.addEventListener("change", () => { node.properties = { ...(node.properties || {}), apexStoryboardGetMode: getMode.value }; });
+    getButton.addEventListener("click", async () => {
+        say("Getting images…");
+        try { await fetchImages(node); } catch (exc) { say(`Get images: ${exc.message}`); }
+    });
+
+    // Length for a clip added by hand: the layout's length (random when on), snapped to frames.
+    function newLength() {
+        return clampDuration(Math.round(nthLength(board.layout, board.clips.length) * fps()) / fps());
     }
 
     // Playhead, preview monitor and transport
@@ -438,6 +598,8 @@ function makeEditor(node) {
             const name = await uploadFile(file);
             if (destroyed) return;
             board.audio = { file: name, start: 0, duration: 0, offset: 0 };
+            board.layout = parseLayout({ ...board.layout, bpm: 0, phase: 0 });  // a new song: detect its tempo again
+            arrangeOnTempo = true;  // a live template follows the new song once its beat is known
             commit();
         } catch (exc) { status.textContent = `${file.name}: ${exc.message}`; }
     }
@@ -489,7 +651,7 @@ function makeEditor(node) {
     async function loadSound() {
         const key = board.audio?.file || null;
         if (key === sound.key) return;
-        sound = { key, peaks: [], perSecond: 40, buffer: null, fileSeconds: 0, label: key ? `Loading ${key.split("/").pop()}…` : "No song" };
+        sound = { key, peaks: [], perSecond: 40, buffer: null, fileSeconds: 0, tempo: null, label: key ? `Loading ${key.split("/").pop()}…` : "No song" };
         render();
         if (!key) return;
         try {
@@ -499,9 +661,15 @@ function makeEditor(node) {
             if (destroyed || sound.key !== key) return;
             const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
             const data = computePeaks(channels, buffer.sampleRate);
-            sound = { key, peaks: data.peaks, perSecond: data.perSecond, buffer, fileSeconds: buffer.duration, label: key.split("/").pop() };
+            let tempo = null;
+            try { tempo = detectTempo(channels, buffer.sampleRate); } catch (exc) { console.warn("Apex Storyboard: tempo detection failed", exc); }
+            sound = { key, peaks: data.peaks, perSecond: data.perSecond, buffer, fileSeconds: buffer.duration, tempo, label: key.split("/").pop() };
         } catch (exc) {
             if (sound.key === key) sound = { ...sound, label: `Can't read audio (${exc.message})` };
+        }
+        if (arrangeOnTempo && sound.key === key) {
+            arrangeOnTempo = false;
+            if (TEMPLATES[board.layout.template]) { arrange(); return; }
         }
         render();
     }
@@ -575,7 +743,10 @@ function makeEditor(node) {
     function endDrag() {
         window.removeEventListener("pointermove", onDrag);
         // Moving or resizing changes the clip's length or its stretch of audio, so it needs a new render.
-        if (drag?.moved) for (const id of drag.origin.keys()) { const c = board.clips.find(x => x.id === id); if (c) c.render = true; }
+        if (drag?.moved) {
+            for (const id of drag.origin.keys()) { const c = board.clips.find(x => x.id === id); if (c) c.render = true; }
+            markCustom();
+        }
         drag = null;
         commit();
     }
@@ -590,7 +761,7 @@ function makeEditor(node) {
     function deleteSelected() {
         const before = board.clips.length;
         board.clips = board.clips.filter(c => !c.selected);
-        if (board.clips.length !== before) commit();
+        if (board.clips.length !== before) { markCustom(); commit(); }
     }
 
     function editPrompt(clip) {
@@ -616,7 +787,8 @@ function makeEditor(node) {
                 status.textContent = `Uploading ${file.name}…`;
                 const image = await uploadFile(file);
                 if (destroyed) return;
-                const clip = addClip(board, { track, start: at, image, duration: DEFAULT_SECONDS });
+                const clip = addClip(board, { track, start: at, image, duration: newLength() });
+                markCustom();
                 at = clip.start + clip.duration;
                 added += 1;
             }
@@ -654,6 +826,7 @@ function makeEditor(node) {
                 const copies = targets.map(c => ({ ...c, id: newId(), start: round(trackEnd(board, c.track)), selected: true, render: true }));
                 targets.forEach(c => { c.selected = false; });
                 board.clips.push(...copies);
+                markCustom();
                 commit();
             }),
             el("hr"),
@@ -705,6 +878,7 @@ function makeEditor(node) {
         const key = event.key.toLowerCase();
         if (key === "delete" || key === "backspace") { if (songSelected && !board.clips.some(c => c.selected)) { board.audio = null; songSelected = false; commit(); } else deleteSelected(); }
         else if (key === "a" && (event.ctrlKey || event.metaKey)) { board.clips.forEach(c => { c.selected = true; }); commit(); }
+        else if (key === "z" && (event.ctrlKey || event.metaKey) && !event.shiftKey) { if (!undo()) return; }
         else if (key === "s" && !event.ctrlKey && !event.metaKey) { snapping = !snapping; commit(); }
         else if (key === "r" && !event.ctrlKey && !event.metaKey) { const sel = board.clips.filter(c => c.selected); if (sel.length) setRender(sel, !sel.every(isGreen)); }
         else if (key === "escape") { stopPlay(); board.clips.forEach(c => { c.selected = false; }); commit(); }
@@ -764,6 +938,36 @@ function makeEditor(node) {
             board.clips.forEach(c => { if (found.ids.includes(c.id)) c.render = false; });
             commit();
         },
+        // Pictures from the per-track sockets (Get images): [{ track, names }]. Fill or replace on each track, then
+        // rearrange if a template is live.
+        applyImages(perTrack) {
+            const groups = (perTrack || []).filter(group => Number.isInteger(group?.track) && group.names?.length);
+            if (!groups.length) { say("Get images: no pictures came in"); return; }
+            remember();
+            const mode = node.properties?.apexStoryboardGetMode === "replace" ? "replace" : "fill";
+            const result = { added: 0, filled: 0, replaced: 0, skipped: 0 };
+            for (const { track, names } of groups) {
+                board.tracks = Math.min(MAX_TRACKS, Math.max(board.tracks, track));
+                const part = applyIncomingImages(board, names, mode, () => newLength(), track);
+                for (const key of Object.keys(result)) result[key] += part[key];
+            }
+            const changed = result.added + result.filled + result.replaced;
+            if (!changed) { undoStack.pop(); say(`Get images: nothing new (${result.skipped} already on the board)`); return; }
+            const parts = [result.filled && `${result.filled} filled`, result.replaced && `${result.replaced} replaced`,
+                result.added && `${result.added} added`, result.skipped && `${result.skipped} skipped (already on the board)`].filter(Boolean);
+            say(`Images: ${parts.join(", ")}`);
+            // New clips get template slots; if that is cancelled, keep the pictures where they landed.
+            if (!(result.added && TEMPLATES[board.layout.template] && arrange())) commit();
+        },
+        say,
+        // A Timeline just saved clips of a running queue that used board `used`: turn them yellow now.
+        markPlaced(used, placements) {
+            const ids = placedClipIds(board, used, placements);
+            const change = board.clips.filter(c => ids.includes(c.id) && c.render !== false);
+            if (!change.length) return;
+            change.forEach(c => { c.render = false; });
+            commit();
+        },
         render,
         destroy() { destroyed = true; stopPlay(); closeMenu(); window.removeEventListener("pointermove", onDrag); },
     };
@@ -795,9 +999,73 @@ function syncStoryboards() {
     return syncing;
 }
 
+// Get images: queue only the storyboard and the nodes feeding its images input (ComfyUI partial execution). The
+// queued copy of the board carries "fetch": true, so the node saves the pictures and renders nothing.
+const fetches = new Map();
+async function fetchImages(node) {
+    const { output, workflow } = await app.graphToPrompt();
+    const key = Object.keys(output).find(k => output[k]?.class_type === "ApexStoryboardEditor" && String(k).split(":").pop() === String(node.id));
+    if (!key) throw new Error("this storyboard is not in the queue (is it bypassed?)");
+    const inputs = output[key].inputs;
+    if (!Object.entries(inputs).some(([name, value]) => /images_V\d+$/.test(name) && Array.isArray(value))) {
+        throw new Error("connect a picture source to an images_V socket first");
+    }
+    const board = JSON.parse(inputs.storyboard || "{}");
+    board.fetch = true;
+    inputs.storyboard = JSON.stringify(board);
+    const response = await api.queuePrompt(0, { output, workflow }, { partialExecutionTargets: [key] });
+    if (!response?.prompt_id) throw new Error("ComfyUI did not accept the request");
+    fetches.set(response.prompt_id, node);
+}
+
+// The tab that queued hears each Timeline save as it happens; match it to the storyboard text of that queue.
+const queuedBoards = new Map();
+async function markPlaced(promptId, placements) {
+    if (!storyboardNodes().length) return;
+    let prompt = queuedBoards.get(promptId);
+    if (!prompt) {
+        try {
+            const response = await api.fetchApi("/queue");
+            if (!response.ok) return;
+            const queue = await response.json();
+            prompt = (queue.queue_running || []).find(item => item?.[1] === promptId)?.[2];
+        } catch (error) {
+            console.warn("Apex Storyboard: could not read the queue", error);
+            return;
+        }
+        if (!prompt) return;
+        queuedBoards.clear();
+        queuedBoards.set(promptId, prompt);
+    }
+    for (const node of storyboardNodes()) {
+        const entry = Object.entries(prompt).find(([key, value]) => value?.class_type === "ApexStoryboardEditor"
+            && String(key).split(":").pop() === String(node.id));
+        const text = entry?.[1]?.inputs?.storyboard;
+        if (typeof text === "string") node._apexStoryboard.markPlaced(parseBoard(text), placements);
+    }
+}
+
 function listenToQueue() {
     let left = null;
-    api.addEventListener("execution_success", () => syncStoryboards());
+    api.addEventListener("executed", ({ detail }) => {
+        const incoming = detail?.output?.apex_storyboard_images;
+        if (Array.isArray(incoming) && fetches.has(detail.prompt_id)) {
+            const node = fetches.get(detail.prompt_id);
+            fetches.delete(detail.prompt_id);
+            node._apexStoryboard?.applyImages(incoming);
+        }
+        const placements = detail?.output?.apex_timeline_placed;
+        if (Array.isArray(placements) && placements.length && detail.prompt_id) markPlaced(detail.prompt_id, placements);
+    });
+    api.addEventListener("execution_success", ({ detail }) => {
+        const node = fetches.get(detail?.prompt_id);
+        if (node) { fetches.delete(detail.prompt_id); node._apexStoryboard?.say("Get images: no pictures came in"); }
+        syncStoryboards();
+    });
+    api.addEventListener("execution_error", ({ detail }) => {
+        const node = fetches.get(detail?.prompt_id);
+        if (node) { fetches.delete(detail.prompt_id); node._apexStoryboard?.say(`Get images failed: ${detail.exception_message || "see the console"}`); }
+    });
     // Broadcast to every tab: sync when the queue empties, whichever tab queued.
     api.addEventListener("status", ({ detail }) => {
         const now = detail?.exec_info?.queue_remaining;
@@ -843,6 +1111,12 @@ app.registerExtension({
             const result = configured?.apply(this, arguments);
             hideWidget(this.widgets?.find(widget => widget.name === "storyboard"));
             this._apexStoryboard?.reload();
+            return result;
+        };
+        const connections = nodeType.prototype.onConnectionsChange;
+        nodeType.prototype.onConnectionsChange = function () {
+            const result = connections?.apply(this, arguments);
+            this._apexStoryboard?.render();
             return result;
         };
         const removed = nodeType.prototype.onRemoved;

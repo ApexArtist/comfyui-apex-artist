@@ -24,7 +24,7 @@ Image processing, prompt presets, audio selection and a video timeline editor in
 | Apex Timeline Editor | Edit persistent video/audio tracks and output standard ComfyUI media |
 | Apex V1 Cut Window | Read actual main-track joins for B-roll audio crops and placement |
 | Apex Memory Cleanup | Release completed clip intermediates after saving, collect garbage and clear unused device memory |
-| Apex Storyboard Editor | Drop images and a song straight in (no sockets); arrange, trim and move clips and the song, play and preview with a playhead; outputs each shot's image, prompt and audio for any model |
+| Apex Storyboard Editor | Drop images and a song straight in, or connect pictures to its per-track sockets and press Get images; arrange clips by hand or with music-video templates that cut on the beat; play and preview with a playhead; outputs each shot's image, prompt and audio for any model |
 | Apex Storyboard Shot | Read one storyboard shot by loop index: image, prompt, start, length, track and its audio |
 
 ## Installation
@@ -93,6 +93,15 @@ python custom_nodes/comfyui-apex-artist/scripts/apply_promptrelay_ltx25.py --app
 ```
 
 Without `--apply`, the command only checks compatibility. It preserves already-applied changes and rejects different source before writing. Restart ComfyUI afterward. This helper does not install or download the dependency.
+
+## Storyboard editor
+
+Each clip on the board is one shot: a picture, a prompt, a track and a time. Green clips render on the next queue and turn yellow as soon as the Timeline Editor saves them (or when the queue finishes, without a Timeline Editor).
+
+- **Templates:** Performance, Story, Alternating and Fast cuts lay the board out over the song. The board rearranges live while you change the template, the length range, Random (with 🎲 for new lengths) or the tempo. Pictures and prompts keep their order: V1 clips stay singing clips, V2 and higher stay scenes. Moving, trimming, deleting or adding a clip by hand switches the template to Custom so it never undoes your edits. Undo (Ctrl+Z) reverses a layout change.
+- **Cut on beat** (on by default) puts cuts on the song's beat. The tempo is detected from the song; type a BPM to override it. All lengths snap to the node's fps.
+- **Get images** runs only the nodes connected to the per-track image sockets (`images_V1`, `images_V2`, `images_V3` by default; a new one appears as you connect them, like the Timeline Editor's tracks) and puts each socket's pictures on its own track, for example your singer on V1 and scenes on V2 and V3. **Fill empty** (default) gives pictures to that track's clips that have none, skips pictures already on the board, and adds the rest as new clips at the end of the track; **Replace** swaps the pictures that came from that socket earlier. Pictures you dropped by hand are never replaced. Normal renders never run the image branches.
+- Empty slots a template makes are skipped when rendering until they get a picture or a prompt.
 
 ## Timeline editor
 
