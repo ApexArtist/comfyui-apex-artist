@@ -1,6 +1,6 @@
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
-import { DEFAULT_SECONDS, MAX_TRACKS, MAX_SECONDS, MIN_SECONDS, TEMPLATES, addClip, applyIncomingImages, arrangeBoard, boardEnd,
+import { DEFAULT_SECONDS, MAX_TRACKS, DEFAULT_LIMIT, MIN_SECONDS, TEMPLATES, addClip, applyIncomingImages, arrangeBoard, boardEnd,
     clampDuration, clipAt, computePeaks, detectTempo, movedRenderedCount, nthLength, parseLayout, placedClipIds, renderedFromHistory,
     emptyBoard, imageUrlParts, newId, orderedClips, overlapping, parseBoard, round, serializeBoard, snapTime, songSpan,
     trackEnd } from "./apex_storyboard_model.js";
@@ -147,8 +147,9 @@ function makeEditor(node) {
         status, fileInput, audioInput]);
     // Layout row: template, clip lengths, cuts on the beat, undo, and Get images from the images input.
     const templateSelect = el("select", { title: "Lay the board out as a music video. It rearranges live as you change the settings; your pictures and prompts stay in order." });
-    const minInput = el("input", { type: "number", min: MIN_SECONDS, max: MAX_SECONDS, step: 0.25, title: "Shortest clip (seconds)" });
-    const maxInput = el("input", { type: "number", min: MIN_SECONDS, max: MAX_SECONDS, step: 0.25, title: "Longest clip (seconds)" });
+    const limitInput = el("input", { type: "number", min: MIN_SECONDS, max: 86400, step: 0.25, title: "Maximum length of each image clip in seconds, including manual trims" });
+    const minInput = el("input", { type: "number", min: MIN_SECONDS, max: DEFAULT_LIMIT, step: 0.25, title: "Shortest clip (seconds)" });
+    const maxInput = el("input", { type: "number", min: MIN_SECONDS, max: DEFAULT_LIMIT, step: 0.25, title: "Longest clip (seconds)" });
     const randomBox = el("input", { type: "checkbox", title: "Give each clip a different length between min and max" });
     const rerollButton = el("button", { textContent: "🎲", title: "New random lengths" });
     const beatBox = el("input", { type: "checkbox", title: "Put cuts on the song's beat" });
@@ -163,6 +164,7 @@ function makeEditor(node) {
         el("option", { value: "custom", textContent: "Custom (edited)", disabled: true }));
     const layoutBar = el("div", { className: "apex-sb-bar apex-sb-layout" }, [
         templateSelect, el("span", { className: "apex-sb-sep" }),
+        el("label", {}, ["Clip limit", limitInput, "s"]),
         el("label", { title: "Clip length range for templates and new clips" }, ["Length", minInput, "–", maxInput, "s"]),
         el("label", {}, [randomBox, "Random"]), rerollButton, el("span", { className: "apex-sb-sep" }),
         el("label", {}, [beatBox, "Cut on beat"]), el("label", {}, ["BPM", bpmInput]), detectButton,
@@ -237,15 +239,21 @@ function makeEditor(node) {
         app.graph?.setDirtyCanvas?.(true, true);
     }
 
+    // ComfyUI scales the DOM widget. Pointer coordinates are in viewport pixels,
+    // but scrollLeft and pixels per second are in unscaled layout pixels.
+    function localPixels(delta, box = lanes.getBoundingClientRect()) {
+        return box.width && lanes.offsetWidth ? delta * lanes.offsetWidth / box.width : delta;
+    }
+
     function timeAt(clientX) {
         const box = lanes.getBoundingClientRect();
-        return Math.max(0, (clientX - box.left) / pps);
+        return Math.max(0, localPixels(clientX - box.left, box) / pps);
     }
 
     // Lanes run top-down from the highest track to V1, like the Timeline Editor (upper tracks cover lower ones).
     function trackAt(clientY) {
         const box = lanes.getBoundingClientRect();
-        return Math.min(board.tracks, Math.max(1, board.tracks - Math.floor((clientY - box.top) / LANE)));
+        return Math.min(board.tracks, Math.max(1, board.tracks - Math.floor(localPixels(clientY - box.top, box) / LANE)));
     }
 
     function snap(time, ignore) {
@@ -336,6 +344,8 @@ function makeEditor(node) {
         const layout = board.layout, focused = document.activeElement;
         if (focused !== templateSelect) templateSelect.value = layout.template || "";
         templateSelect.lastChild.hidden = layout.template !== "custom";
+        minInput.max = maxInput.max = String(layout.limit);
+        if (focused !== limitInput) limitInput.value = String(layout.limit);
         if (focused !== minInput) minInput.value = String(layout.min);
         if (focused !== maxInput) maxInput.value = String(layout.max);
         randomBox.checked = layout.random;
@@ -405,6 +415,22 @@ function makeEditor(node) {
         yellowOk = false;
         setLayout({ template: value });
     });
+    limitInput.addEventListener("change", () => {
+        const limit = parseLayout({ limit: limitInput.valueAsNumber }).limit;
+        limitInput.value = String(board.layout.limit);
+        if (limit === board.layout.limit) return;
+        const affected = board.clips.filter(clip => clip.duration > limit);
+        if (affected.length && !window.confirm("Trim " + affected.length + " clips to " + limit + "s and mark them green? Start times stay fixed, so gaps may appear.")) return;
+        remember();
+        board.layout = parseLayout({ ...board.layout, limit });
+        for (const clip of affected) {
+            clip.duration = limit;
+            clip.render = true;
+        }
+        if (affected.length) markCustom();
+        limitInput.value = String(limit);
+        commit();
+    });
     minInput.addEventListener("change", () => setLayout({ min: Number(minInput.value), max: Math.max(Number(minInput.value), board.layout.max) }));
     maxInput.addEventListener("change", () => setLayout({ max: Number(maxInput.value), min: Math.min(Number(maxInput.value), board.layout.min) }));
     randomBox.addEventListener("change", () => setLayout({ random: randomBox.checked }));
@@ -425,7 +451,7 @@ function makeEditor(node) {
 
     // Length for a clip added by hand: the layout's length (random when on), snapped to frames.
     function newLength() {
-        return clampDuration(Math.round(nthLength(board.layout, board.clips.length) * fps()) / fps());
+        return clampDuration(Math.round(nthLength(board.layout, board.clips.length) * fps()) / fps(), board.layout.limit);
     }
 
     // Playhead, preview monitor and transport
@@ -537,7 +563,13 @@ function makeEditor(node) {
         seek(timeAt(event.clientX));
         const move = e => seek(timeAt(e.clientX));
         window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", () => window.removeEventListener("pointermove", move), { once: true });
+        const finish = () => {
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", finish);
+            window.removeEventListener("pointercancel", finish);
+        };
+        window.addEventListener("pointerup", finish);
+        window.addEventListener("pointercancel", finish);
     }
 
     function drawAudio() {
@@ -626,7 +658,7 @@ function makeEditor(node) {
         const move = e => {
             if (!moved && Math.abs(e.clientX - startX) < 3) return;
             moved = true;
-            const dt = (e.clientX - startX) / pps;
+            const dt = localPixels(e.clientX - startX) / pps;
             if (handle === "move") {
                 board.audio.offset = round(Math.max(0, snap(base.offset + dt, new Set())));
             } else if (handle === "left") {
@@ -701,7 +733,7 @@ function makeEditor(node) {
         else if (!clip.selected) board.clips.forEach(c => { c.selected = c === clip; });
         const handle = event.target.classList?.contains("h") ? (event.target.classList.contains("l") ? "left" : "right") : "move";
         const group = handle === "move" ? board.clips.filter(c => c.selected) : [clip];
-        drag = { clip, handle, x: event.clientX, track: clip.track, moved: false,
+        drag = { clip, handle, seekOnClick: !toggle && handle === "move", x: event.clientX, track: clip.track, moved: false,
             origin: new Map(group.map(c => [c.id, { start: c.start, duration: c.duration, track: c.track }])) };
         render();
         window.addEventListener("pointermove", onDrag);
@@ -710,7 +742,7 @@ function makeEditor(node) {
 
     function onDrag(event) {
         if (!drag) return;
-        const dt = (event.clientX - drag.x) / pps;
+        const dt = localPixels(event.clientX - drag.x) / pps;
         if (!drag.moved && Math.abs(event.clientX - drag.x) < 3 && trackAt(event.clientY) === drag.track) return;
         drag.moved = true;
         const ignore = new Set(drag.origin.keys());
@@ -729,13 +761,13 @@ function makeEditor(node) {
             }
         } else if (drag.handle === "right") {
             const endTime = snap(base.start + base.duration + dt, ignore);
-            drag.clip.duration = clampDuration(endTime - base.start);
+            drag.clip.duration = clampDuration(endTime - base.start, board.layout.limit);
         } else {
             const end = base.start + base.duration;
             const start = Math.min(snap(base.start + dt, ignore), end - 0.25);
-            const clamped = Math.max(start, end - MAX_SECONDS, 0);
+            const clamped = Math.max(start, end - board.layout.limit, 0);
             drag.clip.start = round(clamped);
-            drag.clip.duration = clampDuration(end - clamped);
+            drag.clip.duration = clampDuration(end - clamped, board.layout.limit);
         }
         render();
     }
@@ -746,6 +778,8 @@ function makeEditor(node) {
         if (drag?.moved) {
             for (const id of drag.origin.keys()) { const c = board.clips.find(x => x.id === id); if (c) c.render = true; }
             markCustom();
+        } else if (drag?.seekOnClick) {
+            seek(timeAt(drag.x));
         }
         drag = null;
         commit();
@@ -849,7 +883,9 @@ function makeEditor(node) {
     lanes.addEventListener("pointerdown", event => {
         if (event.target.closest(".apex-sb-clip") || event.button !== 0) return;
         root.focus({ preventScroll: true });
-        if (!(event.ctrlKey || event.metaKey) && board.clips.some(c => c.selected)) { board.clips.forEach(c => { c.selected = false; }); commit(); }
+        if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (board.clips.some(c => c.selected)) { board.clips.forEach(c => { c.selected = false; }); commit(); }
+        scrub(event);
     });
     lanes.addEventListener("dragover", event => {
         if (![...(event.dataTransfer?.types || [])].includes("Files")) return;
@@ -867,7 +903,7 @@ function makeEditor(node) {
     scroll.addEventListener("wheel", event => {
         if (!(event.ctrlKey || event.metaKey)) { event.stopPropagation(); return; }
         event.preventDefault(); event.stopPropagation();
-        const anchor = timeAt(event.clientX), offset = event.clientX - scroll.getBoundingClientRect().left;
+        const anchor = timeAt(event.clientX), offset = localPixels(event.clientX - scroll.getBoundingClientRect().left);
         pps = Math.min(400, Math.max(6, pps * (event.deltaY < 0 ? 1.15 : 1 / 1.15)));
         render();
         scroll.scrollLeft = anchor * pps - offset;

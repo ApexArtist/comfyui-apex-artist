@@ -96,6 +96,10 @@ Without `--apply`, the command only checks compatibility. It preserves already-a
 
 ## Storyboard editor
 
+In 2.8.1, click the time ruler, an empty track, a clip or the waveform to move the playhead. Drag a clip to move it or drag an edge to trim it. The editor accounts for the ComfyUI canvas zoom.
+
+Use **Clip limit** to set the maximum shot length in seconds. Existing boards without a saved limit default to 15 seconds. Longer clips may require more GPU memory.
+
 Each clip on the board is one shot: a picture, a prompt, a track and a time. Green clips render on the next queue and turn yellow as soon as the Timeline Editor saves them (or when the queue finishes, without a Timeline Editor).
 
 - **Templates:** Performance, Story, Alternating and Fast cuts lay the board out over the song. The board rearranges live while you change the template, the length range, Random (with 🎲 for new lengths) or the tempo. Pictures and prompts keep their order: V1 clips stay singing clips, V2 and higher stay scenes. Moving, trimming, deleting or adding a clip by hand switches the template to Custom so it never undoes your edits. Undo (Ctrl+Z) reverses a layout change.

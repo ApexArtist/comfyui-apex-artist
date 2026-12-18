@@ -1,11 +1,11 @@
 // Pure storyboard model helpers (no DOM), shared by the editor and its tests.
 export const DEFAULT_SECONDS = 3;
-export const MAX_SECONDS = 15;
+export const DEFAULT_LIMIT = 15;
 export const MIN_SECONDS = 0.25;
 export const MAX_TRACKS = 16;
 
 export function emptyBoard() {
-    return { version: 1, tracks: 3, clips: [], audio: null };
+    return { version: 1, tracks: 3, clips: [], audio: null, layout: parseLayout(null) };
 }
 
 export function parseBoard(text) {
@@ -131,8 +131,8 @@ export function round(value, step = 0.001) {
     return Math.round(value / step) * step;
 }
 
-export function clampDuration(seconds) {
-    return Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, round(seconds)));
+export function clampDuration(seconds, limit = DEFAULT_LIMIT) {
+    return Math.min(limit, Math.max(MIN_SECONDS, round(seconds)));
 }
 
 // Snap a time to the nearest clip edge on any track within `reach` seconds; otherwise to the grid.
@@ -156,7 +156,7 @@ export function trackEnd(board, track, ignore = new Set()) {
 }
 
 export function addClip(board, { track = 1, start = null, image = "", duration = DEFAULT_SECONDS } = {}) {
-    const clip = { id: newId(), track, start: round(start ?? trackEnd(board, track)), duration: clampDuration(duration),
+    const clip = { id: newId(), track, start: round(start ?? trackEnd(board, track)), duration: clampDuration(duration, board.layout?.limit),
         image, prompt: "", selected: false, render: true };
     board.clips.push(clip);
     board.tracks = Math.max(board.tracks, track);
@@ -224,11 +224,12 @@ export const LAYOUT_DEFAULTS = { template: null, min: 2, max: 4, random: false, 
 export function parseLayout(layout) {
     const src = layout && typeof layout === "object" ? layout : {};
     const num = (value, fallback) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
-    const min = Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, num(src.min, LAYOUT_DEFAULTS.min)));
-    const max = Math.min(MAX_SECONDS, Math.max(min, num(src.max, LAYOUT_DEFAULTS.max)));
+    const limit = Math.min(86400, Math.max(MIN_SECONDS, num(src.limit, DEFAULT_LIMIT)));
+    const min = Math.min(limit, Math.max(MIN_SECONDS, num(src.min, LAYOUT_DEFAULTS.min)));
+    const max = Math.min(limit, Math.max(min, num(src.max, LAYOUT_DEFAULTS.max)));
     const template = src.template === "custom" || Object.hasOwn(TEMPLATES, src.template) ? src.template : null;
     const bpm = num(src.bpm, 0);
-    return { template, min, max, random: src.random === true, seed: Math.trunc(num(src.seed, 1)) || 1,
+    return { template, min, max, limit, random: src.random === true, seed: Math.trunc(num(src.seed, 1)) || 1,
         beat: src.beat !== false, bpm: bpm >= 30 && bpm <= 300 ? bpm : 0, phase: Math.max(0, num(src.phase, 0)) };
 }
 
@@ -284,6 +285,7 @@ function frameRound(seconds, fps) {
 // layout are made again. Cuts follow min/max/random, land on the beat when on, and snap to frames.
 // songEnd: board time where the song ends (0 = unknown). Returns a new clip list; changed clips turn green.
 export function arrangeBoard(board, layout, { fps = 24, songEnd = 0 } = {}) {
+    const limit = layout.limit ?? DEFAULT_LIMIT;
     const template = TEMPLATES[layout.template];
     if (!template) return board.clips.map(clip => ({ ...clip }));
     const start = board.audio?.offset || 0;
@@ -305,12 +307,14 @@ export function arrangeBoard(board, layout, { fps = 24, songEnd = 0 } = {}) {
             const beat = grid.nearest(end);
             const shortest = Math.max(MIN_SECONDS, Math.min(layout.min, grid.period));
             end = beat - time >= shortest - 1e-6 ? beat : beat + grid.period;
-            while (end - time > MAX_SECONDS + 1e-6) end -= grid.period;
+            if (end - time > limit + 1e-6) {
+                end = end - grid.period >= time + MIN_SECONDS ? end - grid.period : time + limit;
+            }
         }
         // The last cut ends with the song, and absorbs a leftover too short to be a clip of its own.
-        if (time < target - 1e-3 && (end > target || target - end < layout.min) && target - time <= MAX_SECONDS
+        if (time < target - 1e-3 && (end > target || target - end < layout.min) && target - time <= limit
             && target - time >= MIN_SECONDS) end = target;
-        const duration = clampDuration(frameRound(end - time, fps));
+        const duration = clampDuration(frameRound(end - time, fps), limit);
         const source = queues[role].shift();
         const clip = source ? { ...source } : { id: newId(), image: "", prompt: "", selected: false, render: true, auto: true };
         const placed = { track: source && source.track !== 1 && role === 2 ? source.track : track, start: round(frameRound(time, fps)), duration };

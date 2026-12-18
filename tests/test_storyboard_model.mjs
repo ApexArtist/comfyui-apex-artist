@@ -129,7 +129,7 @@ test("a stopped queue marks only the clips a Timeline saved", () => {
 });
 
 test("layout settings default sensibly, clamp, and are saved only when changed", () => {
-    assert.deepEqual(m.parseLayout(null), { template: null, min: 2, max: 4, random: false, seed: 1, beat: true, bpm: 0, phase: 0 });
+    assert.deepEqual(m.parseLayout(null), { template: null, min: 2, max: 4, limit: 15, random: false, seed: 1, beat: true, bpm: 0, phase: 0 });
     const odd = m.parseLayout({ template: "nope", min: 30, max: 1, bpm: 999, beat: false });
     assert.equal(odd.template, null);
     assert.equal(odd.min, 15);
@@ -220,4 +220,14 @@ test("each track socket fills only its own track", () => {
     assert.deepEqual(board.clips.map(c => [c.id.length > 4 ? "new" : c.id, c.track, c.image]),
         [["v1a", 1, "sheet.png"], ["v2a", 2, ""], ["v1b", 1, "sheet2.png"], ["new", 1, "extra.png"]]);
     assert.equal(board.clips[3].start, 9);  // after the last V1 clip
+});
+
+test("a board can extend the clip limit and retain it across reloads", () => {
+    const board = m.parseBoard(JSON.stringify({ clips: [], layout: { limit: 20, min: 10, max: 20, template: "performance" } }));
+    assert.equal(m.addClip(board, { duration: 24 }).duration, 20);
+    const saved = m.parseBoard(m.serializeBoard(board));
+    assert.equal(saved.layout.limit, 20);
+    assert.equal(m.arrangeBoard(saved, saved.layout, { songEnd: 20 })[0].duration, 20);
+    assert.equal(m.clampDuration(25, 12), 12);
+    assert.equal(m.addClip(m.emptyBoard(), { duration: 24 }).duration, 15);
 });

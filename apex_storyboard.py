@@ -15,7 +15,7 @@ from pathlib import Path
 
 from comfy_api.latest import io
 
-MAX_SHOT_SECONDS = 15.0
+DEFAULT_SHOT_LIMIT = 15.0
 MAX_TRACKS = 16
 
 
@@ -44,7 +44,10 @@ def storyboard_shots(text, mode="green", fps=24):
     if not isinstance(clips, list):
         raise ValueError("Apex Storyboard: the storyboard data has no clip list.")
     audio = board_audio(board.get("audio"))
-    max_frames = round(MAX_SHOT_SECONDS * fps)
+    layout = board.get("layout")
+    limit = layout.get("limit", DEFAULT_SHOT_LIMIT) if isinstance(layout, dict) else DEFAULT_SHOT_LIMIT
+    limit = _number(limit, "clip limit", 0.25)
+    max_frames = round(limit * fps)
     shots, seen = [], set()
     for number, clip in enumerate(clips, 1):
         if not isinstance(clip, dict):
@@ -57,7 +60,7 @@ def storyboard_shots(text, mode="green", fps=24):
         if type(track) is not int or not 1 <= track <= MAX_TRACKS:
             raise ValueError(f"Apex Storyboard: clip {number} has track {track!r}; tracks are 1 to {MAX_TRACKS}.")
         start = _number(clip.get("start", 0), f"clip {number} start")
-        duration = _number(clip.get("duration", 3), f"clip {number} length", 0.0, MAX_SHOT_SECONDS)
+        duration = _number(clip.get("duration", 3), f"clip {number} length", 0.0, limit)
         start_frame, frames = round(start * fps), round(duration * fps)
         if frames < 1:
             raise ValueError(f"Apex Storyboard: clip {number} is shorter than one frame.")

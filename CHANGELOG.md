@@ -2,6 +2,17 @@
 
 ## Unreleased local development
 
+## 2.8.1 - 2026-12-18
+
+- Storyboard Editor seeks on clicks in empty tracks and clips. Pointer positioning follows canvas zoom for scrubbing, moving and trimming.
+- Storyboard Editor and Storyboard Shot use the board's clip limit. Older boards default to 15 seconds.
+
+### Validation
+
+- Tested the same storyboard files in the local sandbox with a six-second v28 workflow. Verified ruler, clip, lane and waveform clicks at 56% zoom and V1/V3 placement.
+- All 33 JavaScript tests and the preset check passed. Of 144 Python tests, 117 passed and 27 encountered read-only ComfyUI cache properties. The same 27 errors occurred on 2.8.0.
+- The isolated release has not been installed from Manager or tested in a full-song render.
+
 ## 2.8.0 - 2026-12-07
 
 - Storyboard Editor: music-video templates (Performance, Story, Alternating, Fast cuts) that lay the board out over the song and rearrange live as settings change; pictures and prompts keep their order, manual edits switch to Custom, and Undo (Ctrl+Z) reverses a layout change. Rendered clips that a layout would move ask first.

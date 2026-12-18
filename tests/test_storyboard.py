@@ -237,3 +237,12 @@ class StoryboardImageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class StoryboardLimitTests(unittest.TestCase):
+    def test_board_clip_limit(self):
+        data = {"layout": {"limit": 20}, "clips": [{"duration": 20}]}
+        self.assertEqual(sb.storyboard_shots(json.dumps(data))["shots"][0]["frames"], 480)
+        for limit in [15, 0, True, "20", float("inf")]:
+            data["layout"]["limit"] = limit
+            with self.assertRaises(ValueError):
+                sb.storyboard_shots(json.dumps(data))
