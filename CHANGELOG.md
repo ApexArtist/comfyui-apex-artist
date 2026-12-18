@@ -2,6 +2,24 @@
 
 ## Unreleased local development
 
+## 2.9.0 - 2026-12-18
+
+- Removed the bundled lens JPEGs. The 43 camera lens presets remain available in Apex Prompt.
+
+- Removed the optional PromptRelay compatibility patch and its installer. Existing PromptRelay installations are unaffected.
+
+- Changed the Apex Artist software distribution to GPL-3.0-only, including Apex CodecOPSD. Earlier MIT grants remain in effect. See NOTICE.md for attribution and separate terms.
+
+- New Apex CodecOPSD (`ApexCodecOPSDReference`, V3): faster MiniMax H3 reference to video, an independent implementation of CodecOPSD (arXiv:2611.31184). It wraps ComfyUI's own H3 reference node, marks redundant reference tokens from an x264 re-encode (PyAV, no new dependency), and patches the model to skip them with the CodecOPSD LoRA applied to the reference tokens only. Use any sampler after it; works with Model Sparse Attention before it. The LoRA is a separate download. Masks approximate the authors' patched-FFmpeg reader.
+
+- Updated the music loop adapter for ComfyUI caches shared across prompts.
+
+### Validation
+
+- Passed 157 Python tests, 33 JavaScript tests, the character preset check and frontend syntax checks in an isolated source copy. The lens API returned all 43 presets without the image folders.
+- Tested the local Apex CodecOPSD node on a ten-second MiniMax H3 environment edit with synchronized reference audio. Movement can differ from the original.
+- A clean Manager installation, registry activation and a full UI regression pass remain unverified.
+
 ## 2.8.1 - 2026-12-18
 
 - Storyboard Editor seeks on clicks in empty tracks and clips. Pointer positioning follows canvas zoom for scrubbing, moving and trimming.

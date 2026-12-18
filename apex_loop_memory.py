@@ -27,6 +27,12 @@ def _remove_output(cache, node_id, protected):
     key = cache.cache_key_set.get_data_key(node_id)
     if key not in cache.cache or id(cache.cache[key]) in protected:
         return False
+    # An entry may still serve a different in-flight prompt.
+    bindings = getattr(cache, "prompts", {})
+    for prompt_id, (_, keys, _) in bindings.items():
+        if (keys is not cache.cache_key_set and prompt_id not in cache.ended
+                and key in keys.get_used_keys()):
+            return False
     del cache.cache[key]
     if isinstance(cache, LRUCache):
         cache.used_generation.pop(key, None)

@@ -1,4 +1,5 @@
 """Captured loop results must be freed without invalidating live consumers."""
+import asyncio
 import importlib
 from pathlib import Path
 import sys
@@ -28,8 +29,8 @@ class LoopMemory(unittest.TestCase):
         ):
             self.graph.add_ephemeral_node(name, {'class_type': name, 'inputs': inputs}, 'loop', name)
         self.cache = RAMPressureCache(CacheKeySetInputSignature)
-        self.cache.initialized = True
-        self.cache.cache_key_set = types.SimpleNamespace(get_data_key=lambda node_id: node_id)
+        asyncio.run(self.cache.set_prompt(self.graph, [], None))
+        self.cache.cache_key_set.get_data_key = lambda key: key
         for table in (self.cache.cache, self.cache.used_generation, self.cache.children, self.cache.timestamps):
             table.update({name: object() for name in ('shared', 'frames', 'video')})
         self.execution = types.SimpleNamespace(output_cache=self.cache, pendingNodes={'timeline': True})
@@ -40,6 +41,21 @@ class LoopMemory(unittest.TestCase):
     def add_pending_consumer(self, name, source):
         self.graph.add_ephemeral_node(name, {'class_type': name, 'inputs': {'input': [source, 0]}}, 'loop', name)
         self.execution.pendingNodes[name] = True
+
+    def test_other_live_prompt_keeps_shared_output(self):
+        from comfy_execution import caching
+        if not hasattr(self.cache, 'prompts'):
+            self.skipTest('ComfyUI predates shared prompt caches')
+        token = caching.current_prompt_id.set('other')
+        try:
+            asyncio.run(self.cache.set_prompt(DynamicPrompt({}), [], None))
+            self.cache.cache_key_set.keys['reader'] = 'frames'
+        finally:
+            caching.current_prompt_id.reset(token)
+        self.assertEqual(self.release(), 1)
+        self.assertIn('frames', self.cache.cache)
+        self.cache.ended.add('other')
+        self.assertEqual(self.release(), 1)
 
     def test_completed_results_and_bookkeeping_are_released(self):
         self.assertEqual(self.release(), 2)

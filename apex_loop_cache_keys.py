@@ -72,19 +72,38 @@ def enable_uncached_music_loop_keys(graph, execution_list, plan_node_id, require
             raise ValueError("Apex music timing: the current cache key set is unsupported by the scoped loop optimization.")
         if current.initialized and set(vars(current.cache_key_set)) != {"keys", "subcache_keys", "dynprompt", "is_changed_cache"}:
             raise ValueError("Apex music timing: the native cache key layout has changed; update Apex before using its loop optimization.")
-        caches.append(current)
+        # Newer ComfyUI binds read-only properties to a per-prompt tuple.
+        # Validate every binding before mutating any cache in this executor.
+        binding = None
+        if current.initialized and isinstance(getattr(type(current), "cache_key_set", None), property):
+            from comfy_execution import caching
+            context = getattr(caching, "current_prompt_id", None)
+            prompts = getattr(current, "prompts", None)
+            if context is None or not isinstance(prompts, dict):
+                raise ValueError("Apex music timing: unsupported prompt cache layout.")
+            prompt_id = context.get()
+            entry = prompts.get(prompt_id)
+            if (not isinstance(entry, tuple) or len(entry) != 3
+                    or entry[0] is not graph or entry[1] is not current.cache_key_set):
+                raise ValueError("Apex music timing: unexpected active prompt cache binding.")
+            binding = (prompts, prompt_id, entry)
+        caches.append((current, binding))
         todo.extend(current.subcaches.values())
 
     scope = _scopes.setdefault(graph, (uuid.uuid4().hex, set()))
     scope[1].update(owners)
     # Upgrade only this executor's output-cache instances. Root keys and all
     # existing entries are preserved; no core methods or global flags change.
-    for current in caches:
+    for current, binding in caches:
         current.key_class = _UncachedMusicLoopKeys
         if current.initialized and type(current.cache_key_set) is CacheKeySetInputSignature:
             old = current.cache_key_set
             replacement = _UncachedMusicLoopKeys(old.dynprompt, [], old.is_changed_cache)
             replacement.keys = old.keys
             replacement.subcache_keys = old.subcache_keys
-            current.cache_key_set = replacement
+            if binding is None:
+                current.cache_key_set = replacement
+            else:
+                prompts, prompt_id, entry = binding
+                prompts[prompt_id] = (entry[0], replacement, entry[2])
     return {"status": "scoped_uncached_iteration_keys", "loops": sorted(owners)}

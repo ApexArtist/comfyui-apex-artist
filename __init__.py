@@ -1,4 +1,6 @@
-NODE_VERSION = "2.8.1"
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026 ApexArtist
+NODE_VERSION = "2.9.0"
 
 from .apex_depth_to_normal import ApexDepthToNormal
 from .apex_layer_blend import ApexLayerBlend
@@ -18,6 +20,11 @@ from .apex_memory_cleanup import ApexMemoryCleanup
 from .apex_music_video_plan import ApexMusicVideoCutawayBrief, ApexMusicVideoPlan, ApexMusicVideoShot
 from .apex_compare import ApexCompare
 from .apex_storyboard import ApexStoryboardEditor, ApexStoryboardShot
+try:
+    from .apex_codecopsd import ApexCodecOPSDReference
+except ImportError as error:  # needs a ComfyUI with MiniMax H3; the other nodes still load without it
+    ApexCodecOPSDReference = None
+    print(f"Warning: the Apex CodecOPSD node is unavailable in this ComfyUI version: {error}")
 
 # Import API servers to initialize routes
 try:
@@ -77,7 +84,9 @@ NODE_CLASS_MAPPINGS = {
     "ApexCompare": ApexCompare,
     "ApexStoryboardEditor": ApexStoryboardEditor,
     "ApexStoryboardShot": ApexStoryboardShot,
+    "ApexCodecOPSDReference": ApexCodecOPSDReference,
 }
+NODE_CLASS_MAPPINGS = {name: node for name, node in NODE_CLASS_MAPPINGS.items() if node is not None}
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "ApexDepthToNormal": "Apex Depth to Normal",
@@ -101,6 +110,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "ApexCompare": "Apex Compare",
     "ApexStoryboardEditor": "Apex Storyboard Editor",
     "ApexStoryboardShot": "Apex Storyboard Shot",
+    "ApexCodecOPSDReference": "Apex CodecOPSD",
 }
 
 WEB_DIRECTORY = "./web"

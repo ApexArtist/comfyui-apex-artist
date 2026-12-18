@@ -12,7 +12,7 @@
 - `apex_*.py`: nodes, stores and APIs; `__init__.py`: eleven-node registration.
 - `web/`: frontend modules and Timeline helpers.
 - `prompt_presets.json`, `character_presets.json`: bundled factory libraries.
-- `lens/`, `lens_previews/`: shipped assets; preserve them.
+- `lens/` and `lens_previews/` are optional local image folders excluded from 2.9.0 onward. Camera lens presets work without them.
 - `scripts/generate_character_presets.py`: factory-library generator/checker.
 - `tests/test_regressions.py`: portable CPU regression suite.
 - `memory-bank/`: concise project context; release history lives in CHANGELOG.md.

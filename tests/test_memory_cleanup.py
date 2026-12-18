@@ -1,4 +1,5 @@
 """Cleanup preserves live consumers while releasing completed loop expansions."""
+import asyncio
 import importlib
 import json
 from pathlib import Path
@@ -20,8 +21,9 @@ class Cleanup(unittest.TestCase):
   self.graph=DynamicPrompt({"loop":{"class_type":"StartLoop","inputs":{"cache_iterations":False}},"shared":{"class_type":"Models","inputs":{}}})
   for name,inputs,parent in [("frames",{},"loop"),("internal",{},"frames"),("saved",{"value":["frames",0]},"loop"),("cleanup",{"trigger":["saved",0]},"loop")]:
    self.graph.add_ephemeral_node(name,{"class_type":name,"inputs":inputs},parent,name)
-  self.cache=RAMPressureCache(CacheKeySetInputSignature);self.cache.initialized=True
-  self.cache.cache_key_set=types.SimpleNamespace(get_data_key=lambda key:key)
+  self.cache=RAMPressureCache(CacheKeySetInputSignature)
+  asyncio.run(self.cache.set_prompt(self.graph, [], None))
+  self.cache.cache_key_set.get_data_key = lambda key: key
   for table in [self.cache.cache,self.cache.used_generation,self.cache.children,self.cache.timestamps]:table.update({key:object() for key in ["shared","frames","internal","saved"]})
   self.execution=types.SimpleNamespace(output_cache=self.cache,pendingNodes={"cleanup":True},execution_cache={})
  def release(self):return memory.release_completed_outputs(self.graph,self.execution,"cleanup")

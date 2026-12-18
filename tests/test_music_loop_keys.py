@@ -45,6 +45,24 @@ class LoopKeyTests(unittest.TestCase):
     sub=self.run_async(c.ensure_subcache_for('loop',{'iteration','expanded'}))
     key=sub.cache_key_set.get_data_key('expanded');self.assertEqual(len(key),5)
     sub.set_local('expanded',456);self.assertEqual(sub.get_local('expanded'),456)
+ def test_other_prompt_binding_is_unchanged(self):
+  from comfy_execution import caching
+  if not hasattr(caching, 'current_prompt_id'):
+   self.skipTest('ComfyUI predates shared prompt caches')
+  ctx=caching.current_prompt_id
+  first=Graph()
+  c=self.cache(RAMPressureCache,first)
+  keys=c.cache_key_set
+  token=ctx.set('second')
+  try:
+   second=Graph()
+   self.run_async(c.set_prompt(second,['shared'],Changed()))
+   mod.enable_uncached_music_loop_keys(second,types.SimpleNamespace(output_cache=c),'plan')
+   self.assertIsInstance(c.cache_key_set,mod._UncachedMusicLoopKeys)
+  finally:
+   ctx.reset(token)
+  self.assertIs(c.cache_key_set,keys)
+  self.assertIs(c.dynprompt,first)
  def test_nonloop_signatures_are_identical_to_native(self):
   g=Graph();c=self.cache(RAMPressureCache,g);mod.enable_uncached_music_loop_keys(g,types.SimpleNamespace(output_cache=c),'plan')
   native=CacheKeySetInputSignature(g,[],Changed())

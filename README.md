@@ -4,6 +4,8 @@ Image processing, prompt presets, audio selection and a video timeline editor in
 
 ## Nodes
 
+Apex Prompt includes 43 camera lens presets. Version 2.9.0 ships the preset text without preview JPEGs.
+
 | Node | Purpose |
 | --- | --- |
 | Apex Compare | A/B wipe preview with clear left/right labels; outputs remain unchanged |
@@ -26,6 +28,11 @@ Image processing, prompt presets, audio selection and a video timeline editor in
 | Apex Memory Cleanup | Release completed clip intermediates after saving, collect garbage and clear unused device memory |
 | Apex Storyboard Editor | Drop images and a song straight in, or connect pictures to its per-track sockets and press Get images; arrange clips by hand or with music-video templates that cut on the beat; play and preview with a playhead; outputs each shot's image, prompt and audio for any model |
 | Apex Storyboard Shot | Read one storyboard shot by loop index: image, prompt, start, length, track and its audio |
+| Apex CodecOPSD | Faster MiniMax H3 reference to video: drops the reference tokens a video codec finds redundant and loads the CodecOPSD LoRA (`codecopsd_minimax_h3_ref2va.safetensors` in `models/loras`, from [HikariDawn/CodecOPSD-H3-Ref2VA](https://huggingface.co/HikariDawn/CodecOPSD-H3-Ref2VA), under its own license); use any sampler after it |
+
+In **Apex CodecOPSD**, `video_drop` controls how much visual reference information is discarded. The default **0.70** keeps up to about 30% of the video tokens. For fast action, try **0.35** to retain up to about 65%, as in the rooftop-to-jungle example. The codec can discard more in static scenes. See the report output for the actual count. This may take more time and memory. It leaves the frame rate unchanged. Keep `lora_strength` at **1.0**. Feed synchronized source audio into `ref_video_audio_0` with the audio VAE connected. To preserve the original soundtrack, also route the source audio to your video output.
+
+Apex CodecOPSD implements the method from [the CodecOPSD paper](https://arxiv.org/abs/2611.31184) and applies reference-only LoRA deltas through the built-in Apex H3 block replacement. Install the [official Ref2VA LoRA](https://huggingface.co/HikariDawn/CodecOPSD-H3-Ref2VA) separately under its [MiniMax H3 Community License](https://huggingface.co/HikariDawn/CodecOPSD-H3-Ref2VA/blob/main/LICENSE). The [authors' implementation](https://github.com/Kiteretsu77/CodecOPSD) has its own license.
 
 ## Installation
 
@@ -84,15 +91,7 @@ It uses the Transformers runtime provided by ComfyUI and official Whisper weight
 
 ## LTX 2.5 PromptRelay workflows
 
-PromptRelay remains a separate dependency: [kijai/ComfyUI-PromptRelay](https://github.com/kijai/ComfyUI-PromptRelay). For the LTX 2.5 global/local workflows, Apex supplies an explicit compatibility patch for Gemma 4 token alignment, appended guide masks and scoped mask cleanup.
-
-After installing PromptRelay from Git beside Apex, run with ComfyUI's Python:
-
-```sh
-python custom_nodes/comfyui-apex-artist/scripts/apply_promptrelay_ltx25.py --apply
-```
-
-Without `--apply`, the command only checks compatibility. It preserves already-applied changes and rejects different source before writing. Restart ComfyUI afterward. This helper does not install or download the dependency.
+[PromptRelay](https://github.com/kijai/ComfyUI-PromptRelay) is a separate dependency. Follow its installation instructions. Older LTX 2.5 workflows that relied on the former Apex patch may need adjustments.
 
 ## Storyboard editor
 
@@ -173,7 +172,7 @@ python scripts/generate_character_presets.py --check
 
 Check each `web/*.js` with `node --check`. These checks do not replace a live ComfyUI smoke test or clean-install test. No GPU performance benchmark is claimed.
 
-MIT licensed; see [license.md](license.md). Issues and contributions are welcome on [GitHub](https://github.com/ApexArtist/comfyui-apex-artist/issues).
+The Apex Artist software pack is distributed under [GNU GPL version 3 only](license.md) (`GPL-3.0-only`). See [notices and third-party terms](NOTICE.md) for earlier MIT code, external models and other materials. Issues and contributions are welcome on [GitHub](https://github.com/ApexArtist/comfyui-apex-artist/issues).
 
 ## Music-video timing preflight
 
